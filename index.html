@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Загрузка продаж с полок</title>
+<link rel="stylesheet" href="style.css">
+
+</head>
+<body>
+<div class="login" id="login">
+  <form class="login-card" id="loginForm" autocomplete="on">
+    <h1>Загрузка продаж с полок</h1>
+    <p class="muted small">Доступ по паролю.</p>
+    <label class="gd-l">Пароль
+      <input type="password" id="loginPw" autocomplete="current-password" required autofocus>
+    </label>
+    <button class="btn primary" id="loginBtn" type="submit">Войти</button>
+    <div id="loginErr" class="info err hidden"></div>
+  </form>
+</div>
+<div id="appRoot" class="hidden">
+<header class="top">
+  <div class="wrap top-in">
+    <div>
+      <h1>Загрузка продаж с полок</h1>
+      <p class="muted">Отчёты продавцов → вкладка «Исходник». Всё считается на вашем компьютере. Основной файл загружается с Google Диска.</p>
+    </div>
+    <div class="top-actions">
+      <button class="btn ghost" id="btnSettings" type="button">Настройки столбцов</button>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <!-- Шаг 1 -->
+  <section class="step" id="step1">
+    <div class="step-h"><span class="num">1</span><h2>Основной файл</h2></div>
+    <div class="gd" id="gdBox">
+      <p class="muted small" style="margin:0">Основной файл «Продажи с полок» загружается с Google Диска автоматически после входа.</p>
+      <div class="row-btns" style="margin-top:0">
+        <button class="btn primary" id="btnGd" type="button">Загрузить заново с Google Диска</button>
+      </div>
+    </div>
+    <details class="local" id="localBox">
+      <summary>Или выбрать файл на компьютере</summary>
+    <label class="drop" id="dropMaster">
+        <input type="file" id="fileMaster" accept=".xlsx">
+        <span class="drop-t">Выберите файл «Продажи с полок…xlsx»</span>
+        <span class="muted small">или перетащите его сюда</span>
+      </label>
+    </details>
+    <div id="masterInfo" class="info hidden"></div>
+  </section>
+
+  <!-- Шаг 2 -->
+  <section class="step disabled" id="step2">
+    <div class="step-h"><span class="num">2</span><h2>Период и отчёты продавцов</h2></div>
+    <div class="period">
+      <label>Месяц <select id="selMonth"></select></label>
+      <label>Год <select id="selYear"></select></label>
+      <span id="periodHint" class="muted small"></span>
+    </div>
+    <div class="sellers" id="sellers"></div>
+  </section>
+
+  <!-- Шаг 3 -->
+  <section class="step disabled" id="step3">
+    <div class="step-h"><span class="num">3</span><h2>Сверка с Каталогом</h2></div>
+    <button class="btn primary" id="btnMatch" type="button">Сверить с Каталогом</button>
+    <div id="matchInfo"></div>
+  </section>
+
+  <!-- Шаг 4 -->
+  <section class="step hidden" id="step4">
+    <div class="step-h"><span class="num">4</span><h2>Позиции, которых нет в Каталоге</h2></div>
+    <p class="muted">Для каждой позиции выберите действие: указать, под каким ISBN она уже есть в Каталоге; завести новую позицию; отметить как чужую или пропустить в этом месяце.</p>
+    <div class="bulk">
+      <button class="btn ghost small" type="button" id="bulkSkip">Все нерешённые — пропустить</button>
+      <button class="btn ghost small" type="button" id="bulkForeign">Все нерешённые — чужие</button>
+    </div>
+    <div id="unknownList"></div>
+  </section>
+
+  <!-- Шаг 5 -->
+  <section class="step disabled" id="step5">
+    <div class="step-h"><span class="num">5</span><h2>Запись</h2></div>
+    <div id="writeSummary" class="muted"></div>
+    <label class="chk hidden" id="inPlaceWrap"><input type="checkbox" id="chkInPlace" checked> <span id="inPlaceText">Сохранить изменения прямо в открытый файл</span></label>
+    <label class="chk hidden" id="replaceWrap"><input type="checkbox" id="chkReplace"> <span id="replaceText"></span></label>
+    <div class="row-btns">
+      <button class="btn primary" id="btnWrite" type="button" disabled>Записать и скачать файл</button>
+      <button class="btn ghost" id="btnLog" type="button" disabled>Скачать протокол</button>
+    </div>
+    <div class="progress hidden" id="progress"><div class="bar"><i id="bar"></i></div><span id="progressText"></span></div>
+    <div id="writeResult"></div>
+  </section>
+</main>
+
+<dialog id="dlgSettings">
+  <form method="dialog" class="dlg">
+    <h3>Настройки столбцов по продавцам</h3>
+    <p class="muted small">Укажите заголовки столбцов так, как они написаны в файле продавца. Обязательны: идентификатор (ISBN или артикул, совпадающий с ISBN/Доп. ISBN Каталога), продажи в штуках и в рублях. Столбцы «минус» вычитаются (например, возвраты).</p>
+    <div id="settingsBody"></div>
+    <div class="row-btns">
+      <button class="btn ghost small" type="button" id="btnExport">Сохранить настройки в файл</button>
+      <label class="btn ghost small">Загрузить из файла<input type="file" id="fileImport" accept=".json" hidden></label>
+      <button class="btn ghost small" type="button" id="btnReset">Сбросить к умолчаниям</button>
+      <span class="spacer"></span>
+      <button class="btn primary" value="ok" id="btnSaveSettings">Готово</button>
+    </div>
+  </form>
+</dialog>
+
+<datalist id="dlFranchise"></datalist>
+<datalist id="dlCatalog"></datalist>
+
+</div>
+<script src="lib/fflate.min.js"></script>
+<script src="lib/xlsx.full.min.js"></script>
+<script src="core.js"></script>
+<script src="access.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

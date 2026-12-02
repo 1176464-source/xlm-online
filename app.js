@@ -1,0 +1,615 @@
+/* Интерфейс загрузчика продаж */
+  // Сайт: настройки хранятся только на время сеанса (сохранить их можно кнопкой «Сохранить настройки в файл»)
+  const memStore = (() => { try { const t = '__polki_t'; localStorage.setItem(t, '1'); localStorage.removeItem(t); return localStorage; } catch (e) { const m = {}; return { getItem: k => (k in m ? m[k] : null), setItem: (k, v) => { m[k] = String(v); }, removeItem: k => { delete m[k]; } }; } })();
+(function () {
+  'use strict';
+  const C = window.Core;
+  const $ = (s, el) => (el || document).querySelector(s);
+  const h = (tag, attrs, ...kids) => {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v == null || v === false) continue;
+      if (k === 'class') e.className = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+      else if (k === 'html') e.innerHTML = v; else e.setAttribute(k, v === true ? '' : v);
+    }
+    for (const k of kids.flat()) if (k != null && k !== false) e.append(k.nodeType ? k : document.createTextNode(String(k)));
+    return e;
+  };
+  const fmt = (n, d) => (n || 0).toLocaleString('ru-RU', { minimumFractionDigits: d || 0, maximumFractionDigits: d == null ? 0 : d });
+  const rub = (n) => fmt(n, 2);
+
+  // ---------- Профили продавцов ----------
+  const DEFAULT_PROFILES = [
+    { key: 'cg', company: 'Читай-Город', files: 1, hint: 'Ежемесячный отчёт. Шт — «Продажи Сеть+ИМ, шт», руб — «Продажи Сеть+ИМ, ФИФО».', fields: { id: 'ISBN', bookId: 'BookID', name: 'Название', qty: 'Продажи Сеть+ИМ, шт', rub: 'Продажи Сеть+ИМ, ФИФО', qtyMinus: '', rubMinus: '' } },
+    { key: 'xlm', company: 'XLM', files: 1, filter: { col: 'Номенклатура.Группа', val: 'Издательство' }, isbnFromName: true, id2UniqueOnly: true, rubFromCost: true,
+      hint: 'Отчёт «Валовая прибыль предприятия». Берутся только строки с «Номенклатура.Группа» = Издательство. Шт — «Количество», руб — «Себестоимость товаров» (если пусто — шт × Себ-ть из Каталога). Позиция ищется по артикулу (запомненному в «Доп. ISBN»), затем по ISBN из названия, затем по столбцу ISBN, если он не повторяется в файле.',
+      fields: { id: 'Артикул', id2: 'Аналитика учета номенклатуры.Номенклатура.ISBN', bookId: '', name: 'Номенклатура.Наименование', qty: 'Количество', rub: 'Себестоимость товаров', qtyMinus: '', rubMinus: '' } },
+    { key: 'wb', company: 'ВБ', files: 3, hint: 'Аналитика → Отчёты → Продажи → «К перечислению за товар».', fields: {} },
+    { key: 'ozon', company: 'Озон', files: 3, hint: 'Отчёт о реализации по каждому юрлицу. Шт = Реализовано «Кол-во» − Возвращено «Кол-во», руб = «Реализовано на сумму» − «Возвращено на сумму». Позиция ищется по артикулу, затем по штрих-коду.', fields: { id: 'Артикул', id2: 'Штрих-код товара', bookId: '', name: 'Название товара', qty: 'Реализовано / Кол-во', rub: 'Реализовано на сумму, руб.', qtyMinus: 'Возвращено клиентом / Кол-во', rubMinus: 'Возвращено на сумму, руб.' } },
+    { key: 'gp', company: 'Геймпарк', files: 3, groupRows: true, hint: 'Отчёты КомТрейдХолдинга по продажам поставщиков (XL и ЭксЭлЕм): шт — «Кол-во продаж», руб — «Себест. продаж». Отчёт «Партии товаров» (ЧС): шт — «Количество расход», руб — «Стоимость регл расход». Формат каждого файла определяется сам, продажи суммируются по ISBN.',
+      fields: { id: 'Артикул', id2: '', bookId: '', name: 'Номенклатура', qty: 'Кол-во продаж', rub: 'Себест. продаж', qtyMinus: '', rubMinus: '' },
+      formats: [{ name: 'Партии товаров (ЧС)', fields: { id: 'Штрихкод', id2: '', bookId: '', name: 'Номенклатура', qty: 'Количество расход', rub: 'Стоимость регл расход', qtyMinus: '', rubMinus: '' } }] },
+    { key: 'opt', company: 'ОПТ', files: 2, mainFormat: 'Валовая прибыль ЭксЭл Медиа',
+      excludeClients: ['ПАРТНЕР АЙ ДИ', 'ЭКСЭЛ МЕДИА РЕТЕЙЛ', 'Озон', 'РВБ', 'АВРОРА', 'КОМТРЕЙДХОЛДИНГ', 'ЭКСЭЛЭМ'],
+      hint: 'Отчёт ЭксЭл Медиа «Валовая прибыль» по клиентам (шт — «Количество», руб — «Выручка») и отчёт АВРОРЫ «Продажи» по контрагентам (шт и руб — «Итого»). Продажи клиентам ПАРТНЕР АЙ ДИ, ЭКСЭЛ МЕДИА РЕТЕЙЛ, Озон, РВБ, АВРОРА, КОМТРЕЙДХОЛДИНГ и ЭКСЭЛЭМ не учитываются. ISBN берётся из столбца ISBN или из названия.',
+      opts: { clientCol: 'Клиент', isbnFromName: true },
+      fields: { id: 'Аналитика учета номенклатуры.Номенклатура.ISBN', id2: '', bookId: '', name: 'Аналитика учета номенклатуры.Наименование', qty: 'Количество', rub: 'Выручка', qtyMinus: '', rubMinus: '' },
+      formats: [{ name: 'Продажи АВРОРЫ по контрагентам', opts: { groupRows: true, clientFromGroup: true, isbnFromName: true },
+        fields: { id: '', id2: '', bookId: '', name: 'Номенклатура', qty: 'Итого / Количество', rub: 'Итого / Сумма', qtyMinus: '', rubMinus: '' } }] },
+  ];
+  const FIELD_LABELS = { id: 'ISBN / артикул', id2: 'Запасной ISBN / штрих-код', bookId: 'BOOK_ID (если есть)', name: 'Название (для подсказок)', qty: 'Продажи, шт', rub: 'Продажи, руб', qtyMinus: 'Минус шт (возвраты)', rubMinus: 'Минус руб (возвраты)' };
+  const LS = 'polki-loader-profiles-v1';
+  let profiles = loadProfiles();
+  function mergeFormats(def, saved) {
+    const out = (def || []).map(x => JSON.parse(JSON.stringify(x)));
+    for (const f of saved || []) { const i = out.findIndex(x => x.name === f.name); if (i >= 0) out[i].fields = mergeFields(out[i].fields, f.fields); else out.push(f); }
+    return out;
+  }
+  function mergeFields(def, saved) { const out = { ...def }; for (const [k, v] of Object.entries(saved || {})) if (v || !def[k]) out[k] = v; return out; }
+  function loadProfiles() {
+    try {
+      const saved = JSON.parse(memStore.getItem(LS) || 'null');
+      if (Array.isArray(saved)) return DEFAULT_PROFILES.map(d => { const s = saved.find(x => x.key === d.key); return s ? { ...d, company: s.company || d.company, fields: mergeFields(d.fields, s.fields), formats: mergeFormats(d.formats, s.formats) } : JSON.parse(JSON.stringify(d)); });
+    } catch (e) { /* ignore */ }
+    return JSON.parse(JSON.stringify(DEFAULT_PROFILES));
+  }
+  function saveProfiles() { try { memStore.setItem(LS, JSON.stringify(profiles.map(p => ({ key: p.key, company: p.company, fields: p.fields, formats: p.formats || [] })))); } catch (e) { /* ignore */ } }
+
+  // ---------- Состояние ----------
+  const S = { M: null, masterName: '', sellerFiles: {}, match: null, unknown: [], log: null };
+
+  // ---------- Шаг 1: основной файл ----------
+  const fileMaster = $('#fileMaster');
+  fileMaster.addEventListener('change', () => fileMaster.files[0] && openMasterFile(fileMaster.files[0]));
+  const drop = $('#dropMaster');
+  ['dragover', 'dragenter'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+  drop.addEventListener('drop', async e => {
+    const it = e.dataTransfer.items && e.dataTransfer.items[0];
+    let hnd = null;
+    try { if (it && it.getAsFileSystemHandle) { const x = await it.getAsFileSystemHandle(); if (x && x.kind === 'file') hnd = x; } } catch (er) { hnd = null; }
+    const f = hnd ? await hnd.getFile() : e.dataTransfer.files[0];
+    if (f) { S.handle = hnd; S.drive = null; openMasterFile(f); }
+  });
+  // Chrome/Edge: открываем через File System Access API, чтобы потом сохранить прямо в этот же файл
+  // (например, в папку Google Диска, подключённую через Google Drive для компьютера)
+  const FSA = typeof window.showOpenFilePicker === 'function';
+  if (FSA) drop.addEventListener('click', async e => {
+    e.preventDefault();
+    try {
+      const [hnd] = await window.showOpenFilePicker({ types: [{ description: 'Excel', accept: { 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'] } }] });
+      S.handle = hnd; S.drive = null; openMasterFile(await hnd.getFile());
+    } catch (er) { if (er && er.name !== 'AbortError') { console.error(er); fileMaster.click(); } }
+  });
+  fileMaster.addEventListener('click', () => { S.handle = null; S.drive = null; });
+
+  // ---------- Вход по паролю: пароль расшифровывает ссылку на файл ----------
+  const AUTH = { fileId: null, fileName: 'Продажи с полок + прогноз с продаж.xlsx' };
+  const unb64 = s => Uint8Array.from(atob(s), ch => ch.charCodeAt(0));
+  async function unlock(pw) {
+    const A = window.POLKI_ACCESS; if (!A || !crypto.subtle) throw new Error('Браузер не поддерживает вход. Обновите браузер');
+    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt: unb64(A.salt), iterations: A.iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    let plain; try { plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(A.iv) }, key, unb64(A.ct)); } catch (e) { throw new Error('Неверный пароль'); }
+    return JSON.parse(new TextDecoder().decode(plain));
+  }
+  async function login(ev) {
+    ev.preventDefault();
+    const err = $('#loginErr'); err.classList.add('hidden'); $('#loginBtn').disabled = true;
+    try {
+      const cfg = await unlock($('#loginPw').value);
+      AUTH.fileId = cfg.fileId; if (cfg.fileName) AUTH.fileName = cfg.fileName;
+      $('#loginPw').value = '';
+      $('#login').classList.add('hidden'); $('#appRoot').classList.remove('hidden');
+      setTimeout(openFromDrive, 50);
+    } catch (e) { await new Promise(r => setTimeout(r, 500)); err.textContent = e.message || String(e); err.classList.remove('hidden'); }
+    finally { $('#loginBtn').disabled = false; }
+  }
+  $('#loginForm').addEventListener('submit', login);
+  function logoutWith(msg) {
+    AUTH.fileId = null; $('#appRoot').classList.add('hidden'); $('#login').classList.remove('hidden');
+    const err = $('#loginErr'); err.textContent = msg; err.classList.remove('hidden'); $('#loginPw').focus();
+  }
+  async function openFromDrive() {
+    const info = $('#masterInfo'); info.classList.remove('hidden'); info.className = 'info';
+    try {
+      if (!AUTH.fileId) return logoutWith('Войдите, чтобы загрузить файл');
+      info.textContent = 'Подключаюсь к Google Диску…'; await tick();
+      let r;
+      try { r = await fetch('https://docs.google.com/spreadsheets/d/' + AUTH.fileId + '/export?format=xlsx', { credentials: 'omit', cache: 'no-store' }); }
+      catch (e) { throw new Error('нет связи с Google Диском. Проверьте интернет и что у файла включён доступ «Все, у кого есть ссылка»'); }
+      if (!r.ok) throw new Error(`Google Диск ответил ${r.status}. Проверьте, что у файла включён доступ «Все, у кого есть ссылка»`);
+      const total = +r.headers.get('content-length') || 0;
+      const reader = r.body && r.body.getReader ? r.body.getReader() : null;
+      let buf;
+      if (reader) {
+        const parts = []; let got = 0;
+        for (;;) {
+          const { done, value } = await reader.read(); if (done) break;
+          parts.push(value); got += value.length;
+          info.textContent = `Скачиваю файл с Google Диска: ${fmt(got / 1048576, 1)}${total ? ' из ' + fmt(total / 1048576, 1) : ''} МБ…`;
+        }
+        buf = new Uint8Array(got); let o = 0; for (const p of parts) { buf.set(p, o); o += p.length; }
+      } else buf = new Uint8Array(await r.arrayBuffer());
+      if (!(buf[0] === 0x50 && buf[1] === 0x4B)) throw new Error('вместо файла Диск вернул страницу. Проверьте, что у файла включён доступ «Все, у кого есть ссылка»');
+      const name = AUTH.fileName;
+      S.handle = null; S.drive = { name };
+      await openMasterFile(new File([buf], name));
+    } catch (e) {
+      console.error(e); S.drive = null; info.className = 'info err'; info.textContent = 'Не удалось открыть файл с Google Диска: ' + (e.message || e);
+      $('#localBox').open = true;
+    }
+  }
+  $('#btnGd').addEventListener('click', openFromDrive);
+
+  function unzipAsync(u8) { return new Promise((res, rej) => fflate.unzip(u8, (err, data) => err ? rej(err) : res(data))); }
+  function zipAsync(files) { return new Promise((res, rej) => fflate.zip(files, { level: 6 }, (err, data) => err ? rej(err) : res(data))); }
+  const tick = () => new Promise(r => setTimeout(r, 30));
+
+  async function openMasterFile(file) {
+    const info = $('#masterInfo'); info.classList.remove('hidden'); info.className = 'info';
+    info.textContent = `Читаю «${file.name}» (${fmt(file.size / 1048576, 1)} МБ)…`;
+    try {
+      await tick();
+      const files = await unzipAsync(new Uint8Array(await file.arrayBuffer()));
+      info.textContent = 'Разбираю Каталог и Исходник…'; await tick();
+      S.M = C.openMaster(files); S.masterName = file.name;
+      afterMasterLoaded();
+    } catch (e) {
+      console.error(e); info.className = 'info err'; info.textContent = 'Не удалось прочитать файл: ' + (e.message || e);
+    }
+  }
+
+  function afterMasterLoaded() {
+    const M = S.M; const info = $('#masterInfo'); info.className = 'info ok';
+    $('#inPlaceWrap').classList.toggle('hidden', !S.handle);
+    if (S.drive) $('#localBox').open = false;
+    updWriteLabel();
+    const lp = C.lastPeriods(M.source);
+    const own = M.catalog.items.filter(i => !i.foreign).length, foreign = M.catalog.items.length - own;
+    const noBook = M.catalog.items.filter(i => !i.foreign && (i['BOOK_ID'] == null || i['BOOK_ID'] === '')).length;
+    info.innerHTML = '';
+    info.append(...[
+      h('div', { class: 'kpis' },
+        kpi('Позиций в Каталоге', fmt(own) + (foreign ? ` + ${fmt(foreign)} чужих` : '')),
+        kpi('Без BOOK_ID', fmt(noBook)),
+        kpi('Строк в Исходнике', fmt(M.source.rows))),
+      M.catalog.problems.length ? h('p', { class: 'warn' }, 'Внимание: структура Каталога отличается от ожидаемой — ' + M.catalog.problems.join('; ')) : null,
+      h('p', { class: 'small muted' }, 'Последние загруженные месяцы:'),
+      h('div', { class: 'chips' }, lp.map(p => h('span', { class: 'chip' }, `${p.company}: ${p.month} ${p.year} · ${fmt(p.count)} строк`)))
+    ].filter(Boolean));
+    // datalists
+    const fr = Array.from(new Set(M.catalog.items.filter(i => !i.foreign).map(i => String(i['Франшиза'] || '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'ru'));
+    $('#dlFranchise').replaceChildren(...fr.map(f => h('option', { value: f })));
+    $('#dlCatalog').replaceChildren(...M.catalog.items.filter(i => !i.foreign).map(i => h('option', { value: `${i['ISBN']} — ${i['Название'] || ''}` })));
+    // период по умолчанию: месяц после последнего загруженного
+    if (lp.length && !S.periodInit) {
+      S.periodInit = true;
+      const maxN = Math.max(...lp.map(p => p.n)) + 1;
+      setPeriod(Math.floor(maxN / 12), maxN % 12);
+    }
+    $('#step2').classList.remove('disabled'); $('#step3').classList.remove('disabled');
+    resetMatch();
+  }
+  const kpi = (l, v) => h('div', { class: 'kpi' }, h('div', { class: 'kpi-v' }, v), h('div', { class: 'kpi-l' }, l));
+
+  // ---------- Шаг 2: период и продавцы ----------
+  const selMonth = $('#selMonth'), selYear = $('#selYear');
+  const period = () => ({ year: +selYear.value, month: +selMonth.value });
+  C.MONTHS.forEach((m, i) => selMonth.append(h('option', { value: i }, m)));
+  const now = new Date();
+  for (let y = now.getFullYear() + 1; y >= 2020; y--) selYear.append(h('option', { value: y }, y));
+  { const d = new Date(now.getFullYear(), now.getMonth() - 1, 1); setPeriod(d.getFullYear(), d.getMonth()); }
+  function setPeriod(y, m) { selYear.value = y; selMonth.value = m; updatePeriodHint(); }
+  selMonth.addEventListener('change', () => { updatePeriodHint(); resetMatch(); renderSellers(); });
+  selYear.addEventListener('change', () => { updatePeriodHint(); resetMatch(); renderSellers(); });
+  function updatePeriodHint() { const p = period(); $('#periodHint').textContent = `Квартал ${C.quarterOf(p.month)}`; }
+
+  function renderSellers() {
+    const box = $('#sellers'); box.replaceChildren();
+    for (const p of profiles) box.append(sellerCard(p));
+  }
+  function sellerCard(p) {
+    const st = S.sellerFiles[p.key] || (S.sellerFiles[p.key] = []);
+    const configured = p.fields.id || p.fields.bookId;
+    const input = h('input', { type: 'file', multiple: true, accept: '.xlsx,.xls,.xlsm,.csv', hidden: true, onchange: (e) => addSellerFiles(p, e.target.files) });
+    const card = h('div', { class: 'seller' + (st.length ? ' has' : '') },
+      h('div', { class: 'seller-h' },
+        h('div', {}, h('div', { class: 'seller-name' }, p.company), h('div', { class: 'small muted' }, `обычно файлов: ${p.files}`)),
+        h('label', { class: 'btn small' + (st.length ? ' ghost' : '') }, st.length ? 'Добавить файл' : 'Выбрать файлы', input)),
+      h('div', { class: 'small muted hint' }, p.hint),
+      !configured ? h('div', { class: 'small warn' }, 'Столбцы ещё не настроены — после выбора файла программа предложит указать их.') : null,
+      ...st.map((f, i) => fileRow(p, f, i))
+    );
+    card.addEventListener('dragover', e => { e.preventDefault(); card.classList.add('over'); });
+    card.addEventListener('dragleave', () => card.classList.remove('over'));
+    card.addEventListener('drop', e => { e.preventDefault(); card.classList.remove('over'); addSellerFiles(p, e.dataTransfer.files); });
+    return card;
+  }
+  function fileRow(p, f, i) {
+    const r = f.res; const pr = period();
+    const rm = h('button', { class: 'x', type: 'button', title: 'Убрать файл', onclick: () => { S.sellerFiles[p.key].splice(i, 1); resetMatch(); renderSellers(); } }, '×');
+    if (f.error) return h('div', { class: 'file err' }, h('span', {}, f.name + ': ' + f.error), rm);
+    const lines = r.lines.filter(l => !l.noId);
+    const q = lines.reduce((a, l) => a + l.qty, 0), s = lines.reduce((a, l) => a + l.rub, 0);
+    const wrongPeriod = f.period && (f.period.year !== pr.year || f.period.month !== pr.month);
+    return h('div', { class: 'file' + (r.missing.length ? ' err' : '') },
+      h('div', { class: 'file-main' },
+        h('div', { class: 'file-name' }, f.name, f.sheet ? h('span', { class: 'muted small' }, ` · лист «${f.sheet}»`) : null, f.format ? h('span', { class: 'muted small' }, ` · ${f.format}`) : null),
+        r.missing.length
+          ? h('div', { class: 'small' }, 'Не найдены столбцы: ' + r.missing.join(', '))
+          : h('div', { class: 'small muted' }, `${fmt(lines.length)} строк с продажами · ${fmt(q)} шт · ${rub(s)} руб`),
+        wrongPeriod ? h('div', { class: 'small warn' }, `В файле указан период ${C.MONTHS[f.period.month]} ${f.period.year}, а выбран ${C.MONTHS[pr.month]} ${pr.year}.`) : null,
+        r.excluded && r.excluded.lines ? h('div', { class: 'small muted' }, `Не учитываются продажи клиентам из списка исключений: ${fmt(r.excluded.qty)} шт · ${rub(r.excluded.rub)} руб (${Array.from(r.excluded.clients.keys()).join(', ')}).`) : null,
+        r.reportTotal && (Math.abs(r.reportTotal.qty - q) > 0.001 || Math.abs(r.reportTotal.rub - s) > Math.max(1, Math.abs(r.reportTotal.rub) * 0.0001))
+          ? h('div', { class: 'small warn' }, `Итог в отчёте (строка ${r.reportTotal.row}${r.reportTotal.lessExcluded ? ', без исключённых клиентов' : ''}): ${fmt(r.reportTotal.qty)} шт · ${rub(r.reportTotal.rub)} руб — не совпадает с суммой строк товаров (разница ${fmt(r.reportTotal.qty - q)} шт · ${rub(r.reportTotal.rub - s)} руб). Загрузится сумма строк; проверьте выгрузку у клиента.`) : null,
+        r.noIdCount ? h('div', { class: 'small warn' }, `${r.noIdCount} строк с продажами без ISBN — не будут загружены.`) : null,
+        r.missing.length ? mappingPanel(p, f) : null),
+      rm);
+  }
+  function mappingPanel(p, f) {
+    const heads = f.res.headers.map(x => x.name);
+    const sel = {};
+    const grid = h('div', { class: 'map-grid' });
+    for (const k of Object.keys(FIELD_LABELS)) {
+      const s = h('select', {}, h('option', { value: '' }, '— нет —'), heads.map(n => h('option', { value: n, selected: (p.fields[k] || '').toLowerCase() === n.toLowerCase() }, n)));
+      sel[k] = s; grid.append(h('label', {}, h('span', {}, FIELD_LABELS[k] + (['qty', 'rub'].includes(k) || k === 'id' ? ' *' : '')), s));
+    }
+    return h('div', { class: 'map' },
+      h('div', { class: 'small' }, `Укажите столбцы для «${p.company}» (заголовки найдены в строке ${f.res.headerRow + 1}). Настройка сохранится для следующих месяцев.`),
+      grid,
+      h('button', { class: 'btn primary small', type: 'button', onclick: () => {
+        const v = {}; for (const k of Object.keys(sel)) v[k] = sel[k].value;
+        if (p.fields.id || p.fields.bookId) { // основной формат уже настроен — запоминаем как ещё один формат файла
+          p.formats = p.formats || []; p.formats.push({ name: 'Формат ' + (p.formats.length + 2), fields: v });
+        } else p.fields = v;
+        saveProfiles(); reparseSeller(p); } }, 'Применить'));
+  }
+
+  async function addSellerFiles(p, fileList) {
+    const arr = S.sellerFiles[p.key];
+    for (const file of Array.from(fileList)) {
+      const f = { name: file.name };
+      try {
+        const wb = XLSX.read(C.fixXlsxEntities(new Uint8Array(await file.arrayBuffer())), { type: 'array', cellDates: false });
+        f.sheets = wb.SheetNames.map(n => ({ name: n, aoa: XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: null }) }));
+      } catch (e) { f.error = 'не удалось прочитать (' + (e.message || e) + ')'; }
+      arr.push(f);
+    }
+    S.adoptPeriod = true; reparseSeller(p);
+  }
+  function parseFile(p, f) {
+    if (f.error && !f.sheets) return;
+    let best = null;
+    const variants = [{ name: p.mainFormat || '', fields: p.fields, opts: p.opts }].concat((p.formats || []).filter(x => x.fields && (x.fields.id || x.fields.bookId || ((x.opts || {}).isbnFromName && x.fields.name))));
+    outer: for (const sh of f.sheets) {
+      for (const v of variants) {
+        const res = C.readSourceSheet(sh.aoa, { ...p, ...(v.opts || {}), fields: v.fields });
+        const cand = { res, sheet: sh.name, aoa: sh.aoa, format: v.name };
+        if (!res.missing.length) { best = cand; break outer; }
+        if (!best || (v === variants[0] && res.headers.length > best.res.headers.length)) best = cand;
+      }
+    }
+    f.res = best.res; f.sheet = f.sheets.length > 1 ? best.sheet : ''; f.format = best.res.missing.length ? '' : best.format;
+    f.res.noIdCount = f.res.lines.filter(l => l.noId).length;
+    f.period = C.detectPeriod(best.aoa);
+  }
+  function reparseSeller(p) {
+    for (const f of S.sellerFiles[p.key]) parseFile(p, f);
+    // авто-период по первому файлу
+    const withP = S.sellerFiles[p.key].find(f => f.period);
+    if (withP && S.adoptPeriod) { setPeriod(withP.period.year, withP.period.month); }
+    S.adoptPeriod = false;
+    resetMatch(); renderSellers();
+  }
+
+  // ---------- Шаг 3: сверка ----------
+  function resetMatch() {
+    S.match = null; S.unknown = []; $('#matchInfo').replaceChildren(); $('#step4').classList.add('hidden');
+    $('#step5').classList.add('disabled'); $('#btnWrite').disabled = true; $('#writeSummary').textContent = '';
+    $('#replaceWrap').classList.add('hidden'); $('#writeResult').replaceChildren();
+  }
+  $('#btnMatch').addEventListener('click', runMatch);
+  function runMatch() {
+    const M = S.M; if (!M) return;
+    const idx = C.buildIndex(M.catalog);
+    const pr = period(); const res = []; const unkMap = new Map(); const pairs = new Map();
+    for (const p of profiles) {
+      const files = (S.sellerFiles[p.key] || []).filter(f => f.res && !f.res.missing.length);
+      if (!files.length) continue;
+      const lines = files.flatMap(f => f.res.lines);
+      for (const f of files) for (const [a, b] of f.res.pairs) pairs.set(a, b);
+      const m = C.matchLines(lines, idx);
+      const key = `${pr.year}|${C.MONTHS[pr.month]}|${p.company.toLowerCase()}`;
+      const existing = M.source.periods.get(key);
+      res.push({ p, m, existing });
+      for (const u of m.unknown) {
+        const k = u.id || ('BOOK:' + u.book);
+        let g = unkMap.get(k);
+        if (!g) { g = { key: k, id: u.id, book: u.book, name: u.name, sellers: new Set(), qty: 0, rub: 0, lines: [], decision: null }; unkMap.set(k, g); }
+        g.sellers.add(p.company); g.qty += u.qty; g.rub += u.rub; g.lines.push({ ...u, company: p.company }); if (!g.name && u.name) g.name = u.name;
+      }
+    }
+    if (!res.length) { $('#matchInfo').replaceChildren(h('p', { class: 'warn' }, 'Нет ни одного обработанного файла продавца. Добавьте отчёты на шаге 2.')); return; }
+    S.match = { res, pairs, period: pr };
+    S.unknown = Array.from(unkMap.values()).filter(g => g.qty > 0).sort((a, b) => b.qty - a.qty);
+    const unkPos = new Set(S.unknown.map(g => g.key));
+    const tbl = h('table', { class: 'tbl' },
+      h('thead', {}, h('tr', {}, ['Продавец', 'Найдено в Каталоге', 'шт', 'руб', 'Чужие', 'Нет в Каталоге', 'Уже загружено за период'].map((t, i) => h('th', { class: i >= 2 && i <= 5 ? 'n' : null }, t)))),
+      h('tbody', {}, res.map(({ p, m, existing }) => {
+        const agg = C.aggregateByItem(m.found); let q = 0, s = 0, pos = 0, nonPos = 0;
+        for (const a of agg.values()) { if (a.qty > 0) { pos++; q += a.qty; s += a.rub; } else if (a.qty || a.rub) nonPos++; }
+        const byBook = new Set(m.found.filter(l => l.via === 'bookId').map(l => l.item)).size;
+        const nUnk = new Set(m.unknown.map(u => u.id || ('BOOK:' + u.book)).filter(k => unkPos.has(k))).size;
+        const nFor = new Set(m.foreign.map(l => l.item)).size;
+        const notes = [byBook ? `по BOOK_ID: ${byBook}` : '', nonPos ? `не загружаются (возвратов не меньше продаж): ${nonPos}` : ''].filter(Boolean).join('; ');
+        return h('tr', {},
+          h('td', {}, p.company),
+          h('td', {}, fmt(pos), notes ? h('span', { class: 'muted small' }, ` (${notes})`) : null),
+          h('td', { class: 'n' }, fmt(q)), h('td', { class: 'n' }, rub(s)),
+          h('td', { class: 'n' }, fmt(nFor)),
+          h('td', { class: 'n' + (nUnk ? ' warn-t' : '') }, fmt(nUnk)),
+          h('td', {}, existing ? h('span', { class: 'warn-t' }, `да, ${fmt(existing.count)} строк`) : 'нет'));
+      })));
+    $('#matchInfo').replaceChildren(tbl);
+    renderUnknown(); updateWriteState();
+    $('#step5').classList.remove('disabled');
+  }
+
+  // ---------- Шаг 4: неизвестные позиции ----------
+  function distinct(field) {
+    return Array.from(new Set(S.M.catalog.items.filter(i => !i.foreign).map(i => i[field]).filter(v => v != null && v !== '').map(String))).sort();
+  }
+  function franchiseRating(fr) { const it = S.M.catalog.items.find(i => String(i['Франшиза'] || '').trim().toLowerCase() === String(fr || '').trim().toLowerCase()); return it ? it['Рейтинг Франшизы'] : null; }
+  function cleanName(n) { return String(n || '').replace(/^(Комикс|Манга)\s+/i, '').replace(/^_+/, '').replace(/\s*\d{13}\s*$/, '').trim(); }
+
+  function renderUnknown() {
+    const list = $('#unknownList'); list.replaceChildren();
+    if (!S.unknown.length) { $('#step4').classList.add('hidden'); return; }
+    $('#step4').classList.remove('hidden');
+    for (const g of S.unknown) list.append(unknownCard(g));
+  }
+  function unknownCard(g) {
+    const sug = C.suggest(g.name, S.M.catalog, 4);
+    const best = sug[0] && sug[0].it;
+    const card = h('div', { class: 'unk' });
+    const status = h('span', { class: 'badge' });
+    const body = h('div', { class: 'unk-body' });
+    const setDecision = (d) => { g.decision = d; paint(); updateWriteState(); };
+    function paint() {
+      const d = g.decision;
+      status.className = 'badge ' + (d ? 'done' : 'todo');
+      status.textContent = !d ? 'нужно решение' : d.action === 'alt' ? 'доп. ISBN' : d.action === 'new' ? 'новая позиция' : d.action === 'foreign' ? 'чужая' : 'пропустить';
+      card.classList.toggle('decided', !!d);
+      for (const b of card.querySelectorAll('.seg button')) b.classList.toggle('on', !!d && b.dataset.a === d.action || (!d && b.dataset.a === S.openTab?.[g.key]));
+    }
+    const seg = h('div', { class: 'seg' },
+      [['alt', 'Это доп. ISBN позиции из Каталога'], ['new', 'Новая позиция Каталога'], ['foreign', 'Чужая'], ['skip', 'Пропустить']].map(([a, t]) =>
+        h('button', { type: 'button', 'data-a': a, onclick: () => openTab(a) }, t)));
+    function openTab(a) {
+      S.openTab = S.openTab || {}; S.openTab[g.key] = a; body.replaceChildren();
+      if (a === 'alt') body.append(altForm()); else if (a === 'new') body.append(newForm());
+      else { setDecision({ action: a }); body.append(h('p', { class: 'small muted' }, a === 'foreign' ? 'Позиция будет добавлена в Каталог с отметкой «Чужая» = да и больше не будет запрашиваться. В Исходник не попадёт.' : 'В этот раз позиция не будет загружена. В следующем месяце программа спросит снова.')); }
+      paint();
+    }
+    function altForm() {
+      const inp = h('input', { type: 'text', list: 'dlCatalog', placeholder: 'Начните вводить ISBN или название', value: g.decision?.action === 'alt' ? `${g.decision.item['ISBN']} — ${g.decision.item['Название']}` : '' });
+      const msg = h('div', { class: 'small' });
+      const apply = () => {
+        const k = C.normId(String(inp.value).split('—')[0]);
+        const it = S.M.catalog.items.find(i => i.key === k && !i.foreign);
+        if (!it) { msg.className = 'small warn'; msg.textContent = 'Позиция с таким ISBN не найдена в Каталоге'; g.decision = null; paint(); updateWriteState(); return; }
+        msg.className = 'small ok-t'; msg.textContent = `${/^\d{8,14}$/.test(g.id || '') ? 'ISBN' : 'Код'} ${g.id || '(нет)'}${[...new Set(g.lines.map(l => l.sellerArt).filter(a => a && a !== g.id))].map(a => ' и артикул ' + a).join('')} будет записан в «Доп. ISBN» позиции «${it['Название']}», продажи пойдут под ISBN ${it['ISBN']}.`;
+        setDecision({ action: 'alt', item: it });
+      };
+      inp.addEventListener('change', apply);
+      return h('div', {}, h('label', { class: 'full' }, h('span', { class: 'small muted' }, 'Позиция Каталога'), inp), msg);
+    }
+    function newForm() {
+      const pre = g.decision?.action === 'new' ? g.decision.fields : {
+        'BOOK_ID': g.book || '', 'ISBN': g.id || '', 'Франшиза': best ? best['Франшиза'] : '', 'Рейтинг Франшизы': best ? best['Рейтинг Франшизы'] : '',
+        'Рейтинг Книги': best ? best['Рейтинг Книги'] : '', 'Сопоставимая база': 'нет', 'Первый том': /\b(т\.?\s*1|том\s*1)\b/i.test(g.name || '') ? 'да' : 'нет',
+        'Новинка': String(S.match.period.year), 'Название': cleanName(g.name), 'Себ-ть': '', 'Комплект': /комплект|1-\d+\s*том/i.test(g.name || '') ? 'Да' : 'нет',
+      };
+      const f = {}; const grid = h('div', { class: 'form-grid' });
+      const sel = (name, opts) => { const s = h('select', {}, opts.map(o => h('option', { value: o, selected: String(pre[name]) === o }, o))); if (pre[name] && !opts.includes(String(pre[name]))) s.append(h('option', { value: pre[name], selected: true }, pre[name])); return s; };
+      f['BOOK_ID'] = h('input', { type: 'text', value: pre['BOOK_ID'] });
+      f['ISBN'] = h('input', { type: 'text', value: pre['ISBN'] });
+      f['Название'] = h('input', { type: 'text', value: pre['Название'] });
+      f['Франшиза'] = h('input', { type: 'text', list: 'dlFranchise', value: pre['Франшиза'] || '' });
+      const ratings = Array.from(new Set(['А', 'В', 'С', ...distinct('Рейтинг Франшизы'), ...distinct('Рейтинг Книги')]));
+      f['Рейтинг Франшизы'] = sel('Рейтинг Франшизы', ratings);
+      f['Рейтинг Книги'] = sel('Рейтинг Книги', ratings);
+      f['Сопоставимая база'] = sel('Сопоставимая база', ['да', 'нет']);
+      f['Первый том'] = sel('Первый том', ['да', 'нет']);
+      f['Новинка'] = h('input', { type: 'text', value: pre['Новинка'], placeholder: 'нет или год, напр. 2026' });
+      f['Себ-ть'] = h('input', { type: 'text', inputmode: 'decimal', value: pre['Себ-ть'], placeholder: 'например 214' });
+      f['Комплект'] = sel('Комплект', ['нет', 'Да']);
+      f['Франшиза'].addEventListener('change', () => { const r = franchiseRating(f['Франшиза'].value); if (r) f['Рейтинг Франшизы'].value = r; });
+      const order = ['Название', 'Франшиза', 'ISBN', 'BOOK_ID', 'Рейтинг Франшизы', 'Рейтинг Книги', 'Сопоставимая база', 'Первый том', 'Новинка', 'Себ-ть', 'Комплект'];
+      for (const k of order) grid.append(h('label', { class: k === 'Название' || k === 'Франшиза' ? 'wide' : '' }, h('span', { class: 'small muted' }, k), f[k]));
+      const msg = h('div', { class: 'small' });
+      const apply = () => {
+        const v = {}; for (const k of order) v[k] = String(f[k].value || '').trim();
+        const errs = [];
+        if (!v['Название']) errs.push('название'); if (!v['Франшиза']) errs.push('франшиза'); if (!v['ISBN']) errs.push('ISBN');
+        if (v['Себ-ть'] && isNaN(Number(v['Себ-ть'].replace(',', '.')))) errs.push('себ-ть должна быть числом');
+        const dup = S.M.catalog.items.find(i => i.key === C.normId(v['ISBN']));
+        if (dup) errs.push('такой ISBN уже есть в Каталоге');
+        if (errs.length) { msg.className = 'small warn'; msg.textContent = 'Проверьте: ' + errs.join(', '); g.decision = null; paint(); updateWriteState(); return; }
+        msg.className = 'small ok-t'; msg.textContent = v['Себ-ть'] ? 'Позиция будет добавлена в Каталог.' : 'Позиция будет добавлена в Каталог. Себ-ть пустая — «Продажи в себ-ти» будут 0, пока вы её не заполните.';
+        setDecision({ action: 'new', fields: v });
+      };
+      return h('div', {}, grid, h('div', { class: 'row-btns' }, h('button', { class: 'btn primary small', type: 'button', onclick: apply }, 'Сохранить позицию'), msg));
+    }
+    card.append(...[
+      h('div', { class: 'unk-h' },
+        h('div', {},
+          h('div', { class: 'unk-name' }, g.name || '(без названия)'),
+          h('div', { class: 'small muted' }, `${/^\d{8,14}$/.test(g.id || '') || !g.id ? 'ISBN ' + (g.id || '—') : 'артикул ' + g.id}${g.book ? ' · BOOK_ID ' + g.book : ''}${g.lines[0] && g.lines[0].sellerArt ? ' · артикул ' + g.lines[0].sellerArt : ''} · ${Array.from(g.sellers).join(', ')}${g.lines.some(l => l.rubMissing) ? ' · в отчёте нет суммы — руб = шт × Себ-ть' : ''}`)),
+        h('div', { class: 'unk-num' }, h('b', {}, fmt(g.qty) + ' шт'), h('span', { class: 'small muted' }, rub(g.rub) + ' руб')),
+        status),
+      sug.length ? h('div', { class: 'sug' }, h('span', { class: 'small muted' }, 'Похожие в Каталоге:'),
+        sug.map(s => h('button', { type: 'button', class: 'chip btnchip', title: 'Это та же книга — записать как доп. ISBN', onclick: () => { openTab('alt'); const inp = body.querySelector('input'); inp.value = `${s.it['ISBN']} — ${s.it['Название']}`; inp.dispatchEvent(new Event('change')); } }, `${s.it['Название']} · ${s.it['ISBN']}`))) : null,
+      seg, body].filter(Boolean));
+    paint();
+    if (g.decision) openTab(g.decision.action);
+    return card;
+  }
+  $('#bulkSkip').addEventListener('click', () => { for (const g of S.unknown) if (!g.decision) g.decision = { action: 'skip' }; renderUnknown(); updateWriteState(); });
+  $('#bulkForeign').addEventListener('click', () => { for (const g of S.unknown) if (!g.decision) g.decision = { action: 'foreign' }; renderUnknown(); updateWriteState(); });
+
+  // ---------- Шаг 5: запись ----------
+  function updateWriteState() {
+    if (!S.match) return;
+    const pending = S.unknown.filter(g => !g.decision).length;
+    const conflicts = S.match.res.filter(r => r.existing);
+    const rw = $('#replaceWrap');
+    if (conflicts.length) {
+      rw.classList.remove('hidden');
+      $('#replaceText').textContent = `За ${C.MONTHS[S.match.period.month]} ${S.match.period.year} уже загружены данные: ${conflicts.map(r => `${r.p.company} (${fmt(r.existing.count)} строк)`).join(', ')}. Удалить их и загрузить заново.`;
+    } else rw.classList.add('hidden');
+    const blocked = pending > 0 || (conflicts.length && !$('#chkReplace').checked);
+    const sum = [];
+    for (const r of S.match.res) { let n = 0; for (const a of C.aggregateByItem(r.m.found).values()) if (a.qty > 0) n++; sum.push(`${r.p.company}: ${fmt(n)} позиций`); }
+    const cnt = (a) => S.unknown.filter(g => g.decision && g.decision.action === a).length;
+    $('#writeSummary').innerHTML = '';
+    $('#writeSummary').append(...[
+      h('div', {}, 'К загрузке: ' + sum.join(' · ')),
+      S.unknown.length ? h('div', {}, `Нет в Каталоге: ${S.unknown.length} — доп. ISBN ${cnt('alt')}, новые ${cnt('new')}, чужие ${cnt('foreign')}, пропустить ${cnt('skip')}` + (pending ? `, без решения ${pending}` : '')) : null,
+      pending ? h('div', { class: 'warn' }, `Примите решение по ${pending} позициям на шаге 4.`) : null,
+      conflicts.length && !$('#chkReplace').checked ? h('div', { class: 'warn' }, 'Подтвердите замену уже загруженных данных.') : null].filter(Boolean));
+    $('#btnWrite').disabled = !!blocked;
+  }
+  $('#chkReplace').addEventListener('change', updateWriteState);
+
+  function setProgress(p, t) { $('#progress').classList.remove('hidden'); $('#bar').style.width = Math.round(p * 100) + '%'; $('#progressText').textContent = t; }
+
+  $('#btnWrite').addEventListener('click', async () => {
+    const btn = $('#btnWrite'); btn.disabled = true;
+    try {
+      const M = S.M; const pr = S.match.period;
+      setProgress(0.05, 'Готовлю изменения Каталога…'); await tick();
+      const foundAll = S.match.res.flatMap(r => r.m.found);
+      const auto = C.autoCatalogOps(M, foundAll, S.match.pairs);
+      const addAlt = auto.addAlt.slice(); const newItems = []; const extraLines = {}; const log = { alt: [], newI: [], foreign: [], skip: [], book: auto.setBook, autoAlt: auto.addAlt };
+      for (const g of S.unknown) {
+        const d = g.decision;
+        if (d.action === 'alt') { if (g.id) addAlt.push({ item: d.item, key: g.id });
+          const arts = new Set(g.lines.map(l => l.sellerArt).filter(a => a && a !== g.id)); for (const a of arts) addAlt.push({ item: d.item, key: a });
+          if (g.book && (d.item['BOOK_ID'] == null || d.item['BOOK_ID'] === '') && !auto.setBook.some(b => b.item === d.item)) auto.setBook.push({ item: d.item, value: g.book, from: 'отчёт' }); log.alt.push({ g, item: d.item }); for (const l of g.lines) (extraLines[l.company] = extraLines[l.company] || []).push({ ...l, item: d.item }); }
+        else if (d.action === 'new') { const n = { fields: d.fields, g }; newItems.push(n); log.newI.push(n); }
+        else if (d.action === 'foreign') { const n = { fields: { 'ISBN': g.id || g.book, 'BOOK_ID': g.book || '', 'Название': cleanName(g.name) }, foreign: true, g }; newItems.push(n); log.foreign.push(g); }
+        else log.skip.push(g);
+      }
+      C.applyCatalog(M, { setBook: auto.setBook, addAlt, newItems });
+      for (const n of newItems) if (!n.foreign) for (const l of n.g.lines) (extraLines[l.company] = extraLines[l.company] || []).push({ ...l, item: n.item });
+      setProgress(0.25, 'Записываю строки в Исходник…'); await tick();
+      const batches = S.match.res.map(r => ({ company: r.p.company, lines: r.m.found.concat(extraLines[r.p.company] || []) }));
+      const res = C.writeSource(M, { year: pr.year, month: pr.month, replace: $('#chkReplace').checked, batches });
+      setProgress(0.45, 'Упаковываю файл (это может занять до минуты)…'); await tick();
+      const files = C.finalize(M);
+      const zipped = await zipAsync(files);
+      setProgress(0.95, 'Сохраняю…'); await tick();
+      const blob = new Blob([zipped], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+      let savedInPlace = false;
+      if (S.handle && $('#chkInPlace') && $('#chkInPlace').checked) {
+        try {
+          let perm = await S.handle.queryPermission({ mode: 'readwrite' });
+          if (perm !== 'granted') perm = await S.handle.requestPermission({ mode: 'readwrite' });
+          if (perm === 'granted') { const w = await S.handle.createWritable(); await w.write(blob); await w.close(); savedInPlace = true; }
+        } catch (er) { console.error(er); }
+      }
+      if (!savedInPlace) download(blob, S.masterName || 'Продажи с полок.xlsx');
+      S.log = { pr, res, batches, log };
+      setProgress(1, 'Готово');
+      const box = $('#writeResult');
+      box.replaceChildren(h('div', { class: 'info ok' },
+        h('b', {}, `Записано ${fmt(res.added)} строк в Исходник (строки ${fmt(res.firstRow)}–${fmt(res.lastRow)}) · ${fmt(res.totQ)} шт · ${rub(res.totR)} руб.`),
+        res.removed ? h('div', {}, `Удалено старых строк за период: ${fmt(res.removed)}.`) : null,
+        res.nonPos ? h('div', {}, `Не загружено позиций, где возвратов не меньше продаж: ${fmt(res.nonPos)}.`) : null,
+        h('div', {}, `Каталог: BOOK_ID заполнено ${auto.setBook.length}, доп. ISBN добавлено ${addAlt.length}, новых позиций ${log.newI.length}, чужих ${log.foreign.length}. Пропущено: ${log.skip.length}.`),
+        S.drive ? h('div', { class: 'gd-next' },
+          h('b', {}, 'Обновлённый файл скачан на компьютер. Чтобы он появился по ссылке, загрузите его на Диск новой версией:'),
+          h('ol', {},
+            h('li', {}, 'Откройте Google Диск (кнопка ниже) и найдите файл (в «Моём диске» или «Доступные мне»).'),
+            h('li', {}, 'Правый щелчок по файлу → «Информация о файле» → «Управление версиями» → «Загрузить новую версию».'),
+            h('li', {}, `Выберите скачанный файл «${S.masterName}» из папки «Загрузки». Ссылка на файл не изменится, прежняя версия останется в истории.`)),
+          h('a', { class: 'btn primary small', href: 'https://drive.google.com/drive/search?q=' + encodeURIComponent(S.masterName.replace(/\.xlsx$/i, '')), target: '_blank', rel: 'noopener' }, 'Открыть Google Диск'),
+          h('div', { class: 'small muted' }, 'Загрузить новую версию может только тот, у кого есть права редактора на файл.')) : null,
+        h('div', { class: 'small muted' }, (S.drive ? '' : savedInPlace ? `Изменения сохранены прямо в файл «${S.masterName}». Если он лежит в папке Google Диска, синхронизация пройдёт автоматически; прежняя версия остаётся в истории версий Диска.` : 'Скачанный файл замените вместо старого (или загрузите на Google Диск: ПКМ по файлу → Управление версиями → Загрузить новую версию).') + ' При открытии Excel пересчитает формулы; сводную на вкладке «Компании» обновите: Данные → Обновить всё.')));
+      $('#btnLog').disabled = false;
+      // перечитать состояние из нового файла, чтобы можно было продолжить
+      setProgress(1, 'Готово. Перечитываю обновлённый файл…'); await tick();
+      S.M = C.openMaster(files);
+      S.sellerFiles = {}; renderSellers(); afterMasterLoadedKeepResult();
+      setProgress(1, 'Готово');
+    } catch (e) {
+      console.error(e); $('#writeResult').replaceChildren(h('div', { class: 'info err' }, 'Ошибка при записи: ' + (e.message || e) + '. Исходный файл не изменён — загрузите его заново.'));
+      btn.disabled = false;
+    }
+  });
+  function afterMasterLoadedKeepResult() {
+    const keep = $('#writeResult').cloneNode(true); const logEnabled = !$('#btnLog').disabled;
+    afterMasterLoaded(); $('#writeResult').replaceWith(keep); keep.id = 'writeResult'; $('#btnLog').disabled = !logEnabled;
+    $('#step5').classList.remove('disabled');
+  }
+
+  function updWriteLabel() { $('#btnWrite').textContent = (S.handle && $('#chkInPlace').checked) ? 'Записать в файл' : 'Записать и скачать файл'; }
+  $('#chkInPlace').addEventListener('change', updWriteLabel);
+  function download(blob, name) {
+    const a = h('a', { href: URL.createObjectURL(blob), download: name }); document.body.append(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 60000);
+  }
+
+  $('#btnLog').addEventListener('click', () => {
+    const L = S.log; if (!L) return; const wb = XLSX.utils.book_new();
+    const per = `${C.MONTHS[L.pr.month]} ${L.pr.year}`;
+    const sum = [['Период', per], ['Строк добавлено', L.res.added], ['Строк удалено (замена)', L.res.removed], ['Продажи, шт', L.res.totQ], ['Продажи, руб', L.res.totR]];
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(sum), 'Итог');
+    const rows = [['Компания', 'ISBN (Каталог)', 'Название', 'ISBN в отчёте', 'Продажи, шт', 'Продажи, руб']];
+    for (const b of L.batches) for (const l of b.lines) rows.push([b.company, l.item['ISBN'], l.item['Название'], l.id, l.qty, l.rub]);
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), 'Загружено');
+    const nw = [['ISBN', 'BOOK_ID', 'Название', 'Франшиза', 'Себ-ть', 'шт', 'руб']].concat(L.log.newI.map(n => [n.fields['ISBN'], n.fields['BOOK_ID'], n.fields['Название'], n.fields['Франшиза'], n.fields['Себ-ть'], n.g.qty, n.g.rub]));
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(nw), 'Новые в Каталоге');
+    const al = [['ISBN в отчёте', 'Название в отчёте', 'ISBN в Каталоге', 'Название в Каталоге', 'Основание']]
+      .concat(L.log.autoAlt.map(a => [a.key, '', a.item['ISBN'], a.item['Название'], 'совпал BOOK_ID']))
+      .concat(L.log.alt.map(a => [a.g.id, a.g.name, a.item['ISBN'], a.item['Название'], 'указано вручную']));
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(al), 'Доп. ISBN');
+    const bk = [['ISBN', 'Название', 'BOOK_ID', 'Источник']].concat(L.log.book.map(b => [b.item['ISBN'], b.item['Название'], b.value, b.from]));
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(bk), 'BOOK_ID');
+    const fs = [['ISBN', 'Название', 'Продавцы', 'шт', 'руб']].concat(L.log.foreign.map(g => [g.id, g.name, Array.from(g.sellers).join(', '), g.qty, g.rub]));
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(fs), 'Чужие');
+    const sk = [['ISBN', 'Название', 'Продавцы', 'шт', 'руб']].concat(L.log.skip.map(g => [g.id, g.name, Array.from(g.sellers).join(', '), g.qty, g.rub]));
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(sk), 'Пропущено');
+    XLSX.writeFile(wb, `Протокол загрузки ${per}.xlsx`);
+  });
+
+  // ---------- Настройки ----------
+  const dlg = $('#dlgSettings');
+  $('#btnSettings').addEventListener('click', () => { renderSettings(); dlg.showModal(); });
+  function renderSettings() {
+    const body = $('#settingsBody'); body.replaceChildren();
+    for (const p of profiles) {
+      const grid = h('div', { class: 'map-grid' });
+      grid.append(h('label', {}, h('span', {}, 'Компания (в Исходник)'), h('input', { type: 'text', value: p.company, 'data-k': p.key, 'data-f': '_company' })));
+      for (const k of Object.keys(FIELD_LABELS)) grid.append(h('label', {}, h('span', {}, FIELD_LABELS[k]), h('input', { type: 'text', value: p.fields[k] || '', 'data-k': p.key, 'data-f': k })));
+      body.append(h('fieldset', {}, h('legend', {}, p.company), grid));
+    }
+  }
+  $('#btnSaveSettings').addEventListener('click', () => {
+    for (const inp of $('#settingsBody').querySelectorAll('input')) {
+      const p = profiles.find(x => x.key === inp.dataset.k);
+      if (inp.dataset.f === '_company') p.company = inp.value.trim() || p.company; else p.fields[inp.dataset.f] = inp.value.trim();
+    }
+    saveProfiles(); for (const p of profiles) if (S.sellerFiles[p.key]?.length) reparseSeller(p); renderSellers(); resetMatch();
+  });
+  $('#btnExport').addEventListener('click', () => download(new Blob([JSON.stringify(profiles.map(p => ({ key: p.key, company: p.company, fields: p.fields, formats: p.formats || [] })), null, 2)], { type: 'application/json' }), 'Настройки загрузчика.json'));
+  $('#fileImport').addEventListener('change', async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    try { memStore.setItem(LS, await f.text()); profiles = loadProfiles(); renderSettings(); renderSellers(); } catch (err) { alert('Не удалось прочитать файл настроек'); }
+  });
+  $('#btnReset').addEventListener('click', () => { if (confirm('Сбросить настройки столбцов всех продавцов?')) { memStore.removeItem(LS); profiles = loadProfiles(); renderSettings(); renderSellers(); } });
+
+  renderSellers();
+})();
