@@ -145,3 +145,17 @@ details.local summary { cursor: pointer; color: var(--muted, #666); font-size: 1
 #ydBox .info .btn { margin-top: 8px; }
 
 .dl-row { margin-top: 10px; }
+/* вкладки сайта и ДДС */
+.tabs { display: flex; gap: 6px; padding-top: 4px; padding-bottom: 0; }
+.tabs button { border: 1px solid var(--border); border-bottom: none; background: transparent; padding: 8px 16px; border-radius: 8px 8px 0 0; cursor: pointer; font: inherit; color: inherit; opacity: .75; }
+.tabs button.on { background: var(--surface); opacity: 1; font-weight: 600; }
+.tblwrap { overflow-x: auto; margin: 6px 0 16px; }
+.tbl.dds td.n, .tbl.dds th.n { white-space: nowrap; }
+.tbl.dds tr.chg td { background: var(--warn-soft); }
+.tbl.dds tr.tot td { font-weight: 600; border-top: 2px solid var(--border); }
+.tbl.dds td.pos { color: var(--ok); }
+.tbl.dds td.neg { color: var(--err); }
+.progress-t { margin: 8px 0; }
+.top { padding-bottom: 0; }
+.tabs { margin-top: 14px; }
+.tabs button { margin-bottom: -1px; }

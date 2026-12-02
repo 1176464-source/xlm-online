@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Загрузка продаж с полок</title>
+<title>XLM Online</title>
 <link rel="stylesheet" href="style.css">
 
 </head>
@@ -23,16 +23,20 @@
 <header class="top">
   <div class="wrap top-in">
     <div>
-      <h1>Загрузка продаж с полок</h1>
-      <p class="muted">Отчёты продавцов → вкладка «Исходник». Всё считается на вашем компьютере. Основной файл загружается с Диска.</p>
+      <h1 id="topTitle">Загрузка продаж с полок</h1>
+      <p class="muted" id="topSub">Отчёты продавцов → вкладка «Исходник». Всё считается на вашем компьютере. Основной файл загружается с Диска.</p>
     </div>
     <div class="top-actions">
       <button class="btn ghost" id="btnSettings" type="button">Настройки столбцов</button>
     </div>
   </div>
+  <nav class="wrap tabs">
+    <button type="button" data-tab="sales" class="on">Загрузка продаж</button>
+    <button type="button" data-tab="dds">Внесение данных ДДС</button>
+  </nav>
 </header>
 
-<main class="wrap">
+<main class="wrap" id="tabSales">
   <!-- Шаг 1 -->
   <section class="step" id="step1">
     <div class="step-h"><span class="num">1</span><h2>Основной файл</h2></div>
@@ -98,6 +102,33 @@
   </section>
 </main>
 
+<main class="wrap hidden" id="tabDds">
+  <section class="step">
+    <div class="step-h"><span class="num">1</span><h2>Проверка</h2></div>
+    <div id="ddsStatus"></div>
+    <p class="muted small">Доходы берутся из вкладки «Поступления ДС», расходы — из «Обязательства по месяцам (2026)» и «(2027)». Месяц строки определяется по разделу, в котором она стоит. Обновляются только прошедший и текущий месяц.</p>
+    <div class="row-btns">
+      <button class="btn primary" id="ddsCheck" type="button" disabled>Проверить</button>
+      <label class="chk" style="margin:0"><input type="checkbox" id="ddsOnlyDiff"> Показывать только изменившиеся статьи</label>
+    </div>
+    <div class="progress-t muted small hidden" id="ddsProgress"></div>
+    <div id="ddsResult"></div>
+  </section>
+  <section class="step">
+    <div class="step-h"><span class="num">2</span><h2>Запись в прототип</h2></div>
+    <label class="chk hidden" id="ddsCloseWrap"><input type="checkbox" id="ddsClose"> <span id="ddsCloseText"></span></label>
+    <label class="gd-l">Комментарий в журнал (необязательно)
+      <input type="text" id="ddsComment" placeholder="Например: сверка после закрытия ноября" style="width:100%;max-width:520px">
+    </label>
+    <div class="row-btns">
+      <button class="btn primary" id="ddsWrite" type="button" disabled>Записать в прототип</button>
+      <button class="btn ghost" id="ddsExport" type="button">Скачать отклонения (xlsx)</button>
+    </div>
+    <p class="muted small">Перед записью прежняя версия прототипа копируется в папку «Архив» (хранятся 12 последних копий). Отклонения «Было / Стало» дописываются на вкладку «Журнал загрузок ДДС».</p>
+    <div id="ddsWriteRes"></div>
+  </section>
+</main>
+
 <dialog id="dlgSettings">
   <form method="dialog" class="dlg">
     <h3>Настройки столбцов по продавцам</h3>
@@ -122,6 +153,9 @@
 <script src="core.js"></script>
 <script src="access.js"></script>
 <script src="yadisk-access.js"></script>
+<script src="dds-access.js"></script>
 <script src="app.js"></script>
+<script src="dds-core.js"></script>
+<script src="dds-ui.js"></script>
 </body>
 </html>

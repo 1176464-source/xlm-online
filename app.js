@@ -104,6 +104,7 @@
       const cfg = await unlock(pw);
       AUTH.fileId = cfg.fileId; if (cfg.fileName) AUTH.fileName = cfg.fileName; AUTH.pw = pw;
       await ydInit(pw);
+      if (window.DDSUI) await window.DDSUI.onLogin(pw);
       $('#loginPw').value = '';
       $('#login').classList.add('hidden'); $('#appRoot').classList.remove('hidden');
       setTimeout(openFromDrive, 50);
@@ -112,7 +113,7 @@
   }
   $('#loginForm').addEventListener('submit', login);
   function logoutWith(msg) {
-    AUTH.fileId = null; AUTH.pw = null; YD.token = null; $('#appRoot').classList.add('hidden'); $('#login').classList.remove('hidden');
+    AUTH.fileId = null; AUTH.pw = null; YD.token = null; if (window.DDSUI) window.DDSUI.onLogout(); $('#appRoot').classList.add('hidden'); $('#login').classList.remove('hidden');
     const err = $('#loginErr'); err.textContent = msg; err.classList.remove('hidden'); $('#loginPw').focus();
   }
   async function openFromDrive() {
@@ -206,7 +207,7 @@
     // настоящее имя папки приложения и файл xlsx в ней
     const r = await ydApi('GET', '/resources', { path: 'app:/', limit: '200', fields: 'path,_embedded.items.name,_embedded.items.type' });
     if (r.j && r.j.path) YD.folder = String(r.j.path).replace(/^disk:\/?/, '').split('/').filter(Boolean).join(' → ') || YD.folder;
-    const items = ((r.j && r.j._embedded && r.j._embedded.items) || []).filter(i => i.type === 'file' && /\.xlsx$/i.test(i.name) && !/^~\$/.test(i.name));
+    const items = ((r.j && r.j._embedded && r.j._embedded.items) || []).filter(i => i.type === 'file' && /\.xlsx$/i.test(i.name) && !/^~\$/.test(i.name) && !/cash ?flow/i.test(i.name));
     const want = AUTH.fileName.toLowerCase();
     const pick = items.find(i => i.name.toLowerCase() === want) || items.find(i => /продажи с полок/i.test(i.name)) || (items.length === 1 ? items[0] : null);
     YD.file = pick ? pick.name : null; YD.many = !pick && items.length > 1 ? items.map(i => i.name) : null;
@@ -259,8 +260,9 @@
     if (!(r.ok || r.status === 202)) throw new Error('не удалось сохранить копию прежней версии (' + r.status + ')');
     await ydWait(r);
     try { // храним только последние копии
-      const l = await ydApi('GET', '/resources', { path: dir, limit: '200', sort: '-created', fields: '_embedded.items.name,_embedded.items.path,_embedded.items.created' });
-      const items = (l.j && l.j._embedded && l.j._embedded.items) || [];
+      const l = await ydApi('GET', '/resources', { path: dir, limit: '200', sort: '-created', fields: '_embedded.items.name,_embedded.items.path,_embedded.items.created,_embedded.items.type' });
+      const base = (YD.file || AUTH.fileName).replace(/\.xlsx$/i, '') + ' ';
+      const items = ((l.j && l.j._embedded && l.j._embedded.items) || []).filter(it => it.type !== 'dir' && it.name.startsWith(base));
       for (const it of items.slice(YD_BACKUPS)) await ydApi('DELETE', '/resources', { path: 'app:/Архив/' + it.name, permanently: 'true' });
     } catch (e) { console.warn(e); }
     return name;
@@ -316,6 +318,7 @@
     } catch (e) { console.error(e); btn.disabled = false; btn.textContent = 'Повторить копирование'; alert('Не удалось скопировать: ' + (e.message || e)); }
   }
 
+  window.XLM = { get YD() { return YD; }, ydApi: (...a) => ydApi(...a), ydWait: (...a) => ydWait(...a), h, download: (...a) => download(...a), unzipAsync: (...a) => unzipAsync(...a), zipAsync: (...a) => zipAsync(...a) };
   function unzipAsync(u8) { return new Promise((res, rej) => fflate.unzip(u8, (err, data) => err ? rej(err) : res(data))); }
   function zipAsync(files) { return new Promise((res, rej) => fflate.zip(files, { level: 6 }, (err, data) => err ? rej(err) : res(data))); }
   const tick = () => new Promise(r => setTimeout(r, 30));
