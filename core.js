@@ -207,7 +207,9 @@
   // Заголовки строки i. Поддержка двухуровневой шапки (как в отчёте Озона):
   // если следующая строка состоит только из текста и есть ячейки под пустыми ячейками строки i,
   // имена столбцов = «Группа / Подзаголовок».
-  function rowLabels(aoa, i) {
+  // deep: шапка в несколько строк (отчёт 1С «Партии товаров»: «Штрихкод» в одной строке,
+  // «Количество расход» двумя строками ниже) — текстовые строки под шапкой добавляют имена столбцов.
+  function rowLabels(aoa, i, deep) {
     const top = aoa[i] || [], sub = aoa[i + 1] || [];
     const subCells = sub.map((v, c) => ({ v, c })).filter(x => x.v != null && String(x.v).trim() !== '');
     const two = subCells.length >= 2 && subCells.every(x => isText(x.v)) && subCells.some(x => !lc(top[x.c]));
@@ -221,32 +223,48 @@
       if (two && u) { name = group ? `${group} / ${u}` : u; alts = [u]; if (t && t !== group) alts.push(t); }
       if (name) out.push({ i: c, name, alts });
     }
-    return { labels: out, dataStart: i + (two ? 2 : 1) };
+    let dataStart = i + (two ? 2 : 1);
+    if (deep) {
+      for (let j = dataStart; j < Math.min(aoa.length, i + 5); j++) {
+        const cells = (aoa[j] || []).map((v, c) => ({ v, c })).filter(x => x.v != null && String(x.v).trim() !== '');
+        if (!cells.length || !cells.every(x => isText(x.v))) break;
+        for (const { v, c } of cells) {
+          const t = String(v).trim(); const l = out.find(x => x.i === c);
+          if (!l) out.push({ i: c, name: t, alts: [] }); else if (lc(l.name) !== lc(t) && !l.alts.some(a => lc(a) === lc(t))) l.alts.push(t);
+        }
+        dataStart = j + 1;
+      }
+      out.sort((a, b) => a.i - b.i);
+    }
+    return { labels: out, dataStart };
   }
   function findCol(labels, name) {
     const w = lc(name); if (!w) return -1;
     let x = labels.find(l => lc(l.name) === w); if (x) return x.i;
     x = labels.find(l => l.alts.some(a => lc(a) === w)); return x ? x.i : -1;
   }
-  function findHeader(aoa, profile) {
+  function findHeader(aoa, profile) { return findHeaderEx(aoa, profile).i; }
+  function findHeaderEx(aoa, profile) {
     const want = Object.values(profile.fields || {}).filter(Boolean);
-    let best = -1, bestScore = -1;
-    for (let i = 0; i < Math.min(aoa.length, 40); i++) {
-      if (want.length) {
-        const L = rowLabels(aoa, i).labels;
-        const hit = want.filter(w => findCol(L, w) >= 0).length;
-        if (hit === want.length) return i;
-        if (hit > bestScore) { bestScore = hit; best = i; }
+    let best = -1, bestScore = -1, bestDeep = false;
+    for (const deep of [false, true]) {
+      for (let i = 0; i < Math.min(aoa.length, 40); i++) {
+        if (want.length) {
+          const L = rowLabels(aoa, i, deep).labels;
+          const hit = want.filter(w => findCol(L, w) >= 0).length;
+          if (hit === want.length) return { i, deep };
+          if (hit > bestScore) { bestScore = hit; best = i; bestDeep = deep; }
+        }
       }
     }
-    if (want.length && bestScore > 0) return best;
+    if (want.length && bestScore > 0) return { i: best, deep: bestDeep };
     // иначе — строка с наибольшим числом текстовых ячеек
     best = 0; bestScore = -1;
     for (let i = 0; i < Math.min(aoa.length, 40); i++) {
       const n = (aoa[i] || []).filter(isText).length;
       if (n > bestScore) { bestScore = n; best = i; }
     }
-    return best;
+    return { i: best, deep: false };
   }
 
   // ISBN/штрих-код внутри названия: «Берсерк. Том 1. 9785919962908», «… 978-5-91996-196-3», «… 7802620001671»
@@ -260,7 +278,7 @@
     return String(c || '').toUpperCase().replace(/Ё/g, 'Е').replace(/[«»"'`.,]/g, ' ')
       .replace(/(^|\s)(ООО|ОАО|ЗАО|ПАО|АО|ИП)(?=\s|$)/g, ' ').replace(/\s+/g, ' ').trim();
   }
-  function headersOf(aoa, hi) { return rowLabels(aoa, hi).labels.map(l => ({ i: l.i, name: l.name })); }
+  function headersOf(aoa, hi, deep) { return rowLabels(aoa, hi, deep).labels.map(l => ({ i: l.i, name: l.name })); }
   // строка с нумерацией столбцов (1, 2, 3 …) под шапкой
   function isNumberingRow(row) {
     const v = row.filter(x => x != null && String(x).trim() !== '').map(x => Number(String(x).trim()));
@@ -270,8 +288,8 @@
   }
 
   function readSourceSheet(aoa, profile) {
-    const hi = findHeader(aoa, profile);
-    const { labels, dataStart } = rowLabels(aoa, hi);
+    const { i: hi, deep } = findHeaderEx(aoa, profile);
+    const { labels, dataStart } = rowLabels(aoa, hi, deep);
     const idx = {}; const missing = [];
     for (const [k, name] of Object.entries(profile.fields || {})) {
       if (!name) continue; const i = findCol(labels, name);
@@ -331,7 +349,7 @@
         for (const l of lines) if (l.id2 && cnt.get(l.id2) > 1) { l.id2dup = l.id2; l.id2 = ''; }
       }
     }
-    return { headerRow: hi, headers: headersOf(aoa, hi), missing, lines, pairs, reportTotal, excluded };
+    return { headerRow: hi, headers: headersOf(aoa, hi, deep), missing, lines, pairs, reportTotal, excluded };
   }
 
   function detectPeriod(aoa) {
