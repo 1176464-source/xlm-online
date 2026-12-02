@@ -305,6 +305,10 @@
     const exSet = new Set((profile.excludeClients || []).map(normClient).filter(Boolean));
     const excluded = { qty: 0, rub: 0, lines: 0, clients: new Map() };
     let curClient = '';
+    const hasLevels = Array.isArray(aoa.levels) && aoa.levels.some(x => x > 0);
+    // клиент исключается, если его название совпадает с названием из списка или начинается с него
+    // («РВБ Р/С 40702810801850006584 ООО» → «РВБ»)
+    const isExcluded = (c) => { const n = normClient(c); if (!n) return false; for (const e of exSet) if (n === e || n.startsWith(e + ' ')) return true; return false; };
     const valQ = (row) => toNum(row[idx.qty]) - (idx.qtyMinus != null ? toNum(row[idx.qtyMinus]) : 0);
     const valR = (row) => toNum(row[idx.rub]) - (idx.rubMinus != null ? toNum(row[idx.rubMinus]) : 0);
     if (!missing.length) {
@@ -320,7 +324,10 @@
         const isTotal = row.some(v => typeof v === 'string' && /^\s*(итого|всего)/i.test(v));
         if (isTotal) { if (profile.groupRows && (qty || rub)) reportTotal = { qty, rub, row: r + 1 }; continue; }
         const noKey = !id && !id2 && !book && !nameIsbn;
-        if (profile.groupRows && noKey) {
+        // если в файле есть уровни группировки строк (1С), группа — строка, у которой есть вложенные строки,
+        // а строка товара без ISBN остаётся товаром («Путеводитель по миру NieR…»)
+        const isGroupRow = !hasLevels || (aoa.levels[r + 1] || 0) > (aoa.levels[r] || 0);
+        if (profile.groupRows && noKey && isGroupRow) {
           // строка группы (например, контрагент) в иерархическом отчёте 1С
           if (profile.clientFromGroup) curClient = nameStr || String(row.find(v => typeof v === 'string' && v.trim()) || '').trim();
           if (!firstGroupTotal && (qty || rub)) firstGroupTotal = { qty, rub, row: r + 1 };
@@ -330,7 +337,7 @@
         const rubRaw = row[idx.rub]; const rubMissing = !!profile.rubFromCost && (rubRaw == null || String(rubRaw).trim() === '');
         if (id && book) pairs.set(id, book);
         const client = cIdx != null ? String(row[cIdx] == null ? '' : row[cIdx]).trim() : curClient;
-        if (exSet.size && exSet.has(normClient(client))) { // продажи клиентам из списка исключений не учитываем
+        if (exSet.size && isExcluded(client)) { // продажи клиентам из списка исключений не учитываем
           if (qty || rub) { excluded.qty += qty; excluded.rub += rub; excluded.lines++; excluded.clients.set(client, (excluded.clients.get(client) || 0) + qty); }
           continue;
         }

@@ -30,13 +30,15 @@
     { key: 'gp', company: 'Геймпарк', files: 3, groupRows: true, hint: 'Отчёты КомТрейдХолдинга по продажам поставщиков (XL и ЭксЭлЕм): шт — «Кол-во продаж», руб — «Себест. продаж». Отчёт «Партии товаров» (ЧС): шт — «Количество расход», руб — «Стоимость регл расход». Формат каждого файла определяется сам, продажи суммируются по ISBN.',
       fields: { id: 'Артикул', id2: '', bookId: '', name: 'Номенклатура', qty: 'Кол-во продаж', rub: 'Себест. продаж', qtyMinus: '', rubMinus: '' },
       formats: [{ name: 'Партии товаров (ЧС)', fields: { id: 'Штрихкод', id2: '', bookId: '', name: 'Номенклатура', qty: 'Количество расход', rub: 'Стоимость регл расход', qtyMinus: '', rubMinus: '' } }] },
-    { key: 'opt', company: 'ОПТ', files: 2, mainFormat: 'Валовая прибыль ЭксЭл Медиа',
-      excludeClients: ['ПАРТНЕР АЙ ДИ', 'ЭКСЭЛ МЕДИА РЕТЕЙЛ', 'Озон', 'РВБ', 'АВРОРА', 'КОМТРЕЙДХОЛДИНГ', 'ЭКСЭЛЭМ'],
-      hint: 'Отчёт ЭксЭл Медиа «Валовая прибыль» по клиентам (шт — «Количество», руб — «Выручка») и отчёт АВРОРЫ «Продажи» по контрагентам (шт и руб — «Итого»). Продажи клиентам ПАРТНЕР АЙ ДИ, ЭКСЭЛ МЕДИА РЕТЕЙЛ, Озон, РВБ, АВРОРА, КОМТРЕЙДХОЛДИНГ и ЭКСЭЛЭМ не учитываются. ISBN берётся из столбца ISBN или из названия.',
+    { key: 'opt', company: 'ОПТ', files: 3, mainFormat: 'Валовая прибыль ЭксЭл Медиа',
+      excludeClients: ['ПАРТНЕР АЙ ДИ', 'ЭКСЭЛ МЕДИА РЕТЕЙЛ', 'ЭКСЭЛ МЕДИА', 'Озон', 'РВБ', 'АВРОРА', 'КОМТРЕЙДХОЛДИНГ', 'ЭКСЭЛЭМ', 'ПЛЕЙМЕДИА'],
+      hint: 'Отчёт ЭксЭл Медиа «Валовая прибыль» по клиентам (шт — «Количество», руб — «Выручка») и отчёт АВРОРЫ «Продажи» по контрагентам (шт и руб — «Итого»). Отчёт ЭксЭлЕм «Валовая прибыль» (ISBN — из названия). Продажи клиентам ПАРТНЕР АЙ ДИ, ЭКСЭЛ МЕДИА РЕТЕЙЛ, ЭКСЭЛ МЕДИА, Озон, РВБ, АВРОРА, КОМТРЕЙДХОЛДИНГ, ЭКСЭЛЭМ и ПЛЕЙМЕДИА не учитываются. ISBN берётся из столбца ISBN или из названия.',
       opts: { clientCol: 'Клиент', isbnFromName: true },
       fields: { id: 'Аналитика учета номенклатуры.Номенклатура.ISBN', id2: '', bookId: '', name: 'Аналитика учета номенклатуры.Наименование', qty: 'Количество', rub: 'Выручка', qtyMinus: '', rubMinus: '' },
       formats: [{ name: 'Продажи АВРОРЫ по контрагентам', opts: { groupRows: true, clientFromGroup: true, isbnFromName: true },
-        fields: { id: '', id2: '', bookId: '', name: 'Номенклатура', qty: 'Итого / Количество', rub: 'Итого / Сумма', qtyMinus: '', rubMinus: '' } }] },
+        fields: { id: '', id2: '', bookId: '', name: 'Номенклатура', qty: 'Итого / Количество', rub: 'Итого / Сумма', qtyMinus: '', rubMinus: '' } },
+        { name: 'Валовая прибыль ЭксЭлЕм', opts: { clientCol: 'Клиент', isbnFromName: true },
+        fields: { id: '', id2: '', bookId: '', name: 'Аналитика учета номенклатуры.Номенклатура', qty: 'Количество', rub: 'Выручка', qtyMinus: '', rubMinus: '' } }] },
   ];
   const FIELD_LABELS = { id: 'ISBN / артикул', id2: 'Запасной ISBN / штрих-код', bookId: 'BOOK_ID (если есть)', name: 'Название (для подсказок)', qty: 'Продажи, шт', rub: 'Продажи, руб', qtyMinus: 'Минус шт (возвраты)', rubMinus: 'Минус руб (возвраты)' };
   const LS = 'polki-loader-profiles-v1';
@@ -404,6 +406,8 @@
     if (f.error) return h('div', { class: 'file err' }, h('span', {}, f.name + ': ' + f.error), rm);
     const lines = r.lines.filter(l => !l.noId);
     const q = lines.reduce((a, l) => a + l.qty, 0), s = lines.reduce((a, l) => a + l.rub, 0);
+    // сверка с итогом отчёта — по всем строкам, включая строки без ISBN (они показаны отдельно)
+    const qa = r.lines.reduce((a, l) => a + l.qty, 0), sa = r.lines.reduce((a, l) => a + l.rub, 0);
     const wrongPeriod = f.period && (f.period.year !== pr.year || f.period.month !== pr.month);
     return h('div', { class: 'file' + (r.missing.length ? ' err' : '') },
       h('div', { class: 'file-main' },
@@ -413,8 +417,8 @@
           : h('div', { class: 'small muted' }, `${fmt(lines.length)} строк с продажами · ${fmt(q)} шт · ${rub(s)} руб`),
         wrongPeriod ? h('div', { class: 'small warn' }, `В файле указан период ${C.MONTHS[f.period.month]} ${f.period.year}, а выбран ${C.MONTHS[pr.month]} ${pr.year}.`) : null,
         r.excluded && r.excluded.lines ? h('div', { class: 'small muted' }, `Не учитываются продажи клиентам из списка исключений: ${fmt(r.excluded.qty)} шт · ${rub(r.excluded.rub)} руб (${Array.from(r.excluded.clients.keys()).join(', ')}).`) : null,
-        r.reportTotal && (Math.abs(r.reportTotal.qty - q) > 0.001 || Math.abs(r.reportTotal.rub - s) > Math.max(1, Math.abs(r.reportTotal.rub) * 0.0001))
-          ? h('div', { class: 'small warn' }, `Итог в отчёте (строка ${r.reportTotal.row}${r.reportTotal.lessExcluded ? ', без исключённых клиентов' : ''}): ${fmt(r.reportTotal.qty)} шт · ${rub(r.reportTotal.rub)} руб — не совпадает с суммой строк товаров (разница ${fmt(r.reportTotal.qty - q)} шт · ${rub(r.reportTotal.rub - s)} руб). Загрузится сумма строк; проверьте выгрузку у клиента.`) : null,
+        r.reportTotal && (Math.abs(r.reportTotal.qty - qa) > 0.001 || Math.abs(r.reportTotal.rub - sa) > Math.max(1, Math.abs(r.reportTotal.rub) * 0.0001))
+          ? h('div', { class: 'small warn' }, `Итог в отчёте (строка ${r.reportTotal.row}${r.reportTotal.lessExcluded ? ', без исключённых клиентов' : ''}): ${fmt(r.reportTotal.qty)} шт · ${rub(r.reportTotal.rub)} руб — не совпадает с суммой строк товаров (разница ${fmt(r.reportTotal.qty - qa)} шт · ${rub(r.reportTotal.rub - sa)} руб). Загрузится сумма строк; проверьте выгрузку у клиента.`) : null,
         r.noIdCount ? h('div', { class: 'small warn' }, `${r.noIdCount} строк с продажами без ISBN — не будут загружены.`) : null,
         r.missing.length ? mappingPanel(p, f) : null),
       rm);
@@ -443,8 +447,14 @@
     for (const file of Array.from(fileList)) {
       const f = { name: file.name };
       try {
-        const wb = XLSX.read(C.fixXlsxEntities(new Uint8Array(await file.arrayBuffer())), { type: 'array', cellDates: false });
-        f.sheets = wb.SheetNames.map(n => ({ name: n, aoa: XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: null }) }));
+        const wb = XLSX.read(C.fixXlsxEntities(new Uint8Array(await file.arrayBuffer())), { type: 'array', cellDates: false, cellStyles: true });
+        f.sheets = wb.SheetNames.map(n => {
+          const ws = wb.Sheets[n]; const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null, blankrows: true });
+          // уровни группировки строк (иерархические отчёты 1С)
+          const rows = ws['!rows'] || []; const r0 = ws['!ref'] ? XLSX.utils.decode_range(ws['!ref']).s.r : 0;
+          aoa.levels = aoa.map((_, i) => (rows[i + r0] && rows[i + r0].level) || 0);
+          return { name: n, aoa };
+        });
       } catch (e) { f.error = 'не удалось прочитать (' + (e.message || e) + ')'; }
       arr.push(f);
     }
