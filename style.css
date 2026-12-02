@@ -143,3 +143,5 @@ details.local summary { cursor: pointer; color: var(--muted, #666); font-size: 1
 .info.warn { background: #fff6e0; color: #6b4a00; } .err-t { color: var(--err); }
 #ydBox { margin-top: 10px; display: grid; gap: 8px; } #ydBox ol { margin: 6px 0 0 18px; padding: 0; } #ydBox li { margin: 6px 0; }
 #ydBox .info .btn { margin-top: 8px; }
+
+.dl-row { margin-top: 10px; }

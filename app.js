@@ -328,6 +328,7 @@
       const files = await unzipAsync(new Uint8Array(await file.arrayBuffer()));
       info.textContent = 'Разбираю Каталог и Исходник…'; await tick();
       S.M = C.openMaster(files); S.masterName = file.name;
+      S.fileBlob = file; S.fileEdited = false; // для кнопки «Скачать файл на компьютер»
       afterMasterLoaded();
     } catch (e) {
       console.error(e); info.className = 'info err'; info.textContent = 'Не удалось прочитать файл: ' + (e.message || e);
@@ -350,7 +351,8 @@
         kpi('Строк в Исходнике', fmt(M.source.rows))),
       M.catalog.problems.length ? h('p', { class: 'warn' }, 'Внимание: структура Каталога отличается от ожидаемой — ' + M.catalog.problems.join('; ')) : null,
       h('p', { class: 'small muted' }, 'Последние загруженные месяцы:'),
-      h('div', { class: 'chips' }, lp.map(p => h('span', { class: 'chip' }, `${p.company}: ${p.month} ${p.year} · ${fmt(p.count)} строк`)))
+      h('div', { class: 'chips' }, lp.map(p => h('span', { class: 'chip' }, `${p.company}: ${p.month} ${p.year} · ${fmt(p.count)} строк`))),
+      S.fileBlob ? h('div', { class: 'dl-row' }, downloadBtn(S.fileEdited ? 'Скачать итоговый файл на компьютер' : 'Скачать основной файл на компьютер')) : null
     ].filter(Boolean));
     // datalists
     const fr = Array.from(new Set(M.catalog.items.filter(i => !i.foreign).map(i => String(i['Франшиза'] || '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'ru'));
@@ -714,11 +716,13 @@
         } catch (er) { console.error(er); }
       }
       if (!savedInPlace) download(blob, S.masterName || 'Продажи с полок.xlsx');
+      S.resultBlob = blob;
       S.log = { pr, res, batches, log };
       setProgress(1, 'Готово');
       const box = $('#writeResult');
       box.replaceChildren(h('div', { class: 'info ok' },
         h('b', {}, `Записано ${fmt(res.added)} строк в Исходник (строки ${fmt(res.firstRow)}–${fmt(res.lastRow)}) · ${fmt(res.totQ)} шт · ${rub(res.totR)} руб.`),
+        savedInPlace ? h('div', { class: 'dl-row' }, downloadBtn('Скачать итоговый файл на компьютер')) : null,
         res.removed ? h('div', {}, `Удалено старых строк за период: ${fmt(res.removed)}.`) : null,
         res.nonPos ? h('div', {}, `Не загружено позиций, где возвратов не меньше продаж: ${fmt(res.nonPos)}.`) : null,
         h('div', {}, `Каталог: BOOK_ID заполнено ${auto.setBook.length}, доп. ISBN добавлено ${addAlt.length}, новых позиций ${log.newI.length}, чужих ${log.foreign.length}. Пропущено: ${log.skip.length}.`),
@@ -736,7 +740,7 @@
       $('#btnLog').disabled = false;
       // перечитать состояние из нового файла, чтобы можно было продолжить
       setProgress(1, 'Готово. Перечитываю обновлённый файл…'); await tick();
-      S.M = C.openMaster(files);
+      S.M = C.openMaster(files); S.fileBlob = S.resultBlob; S.fileEdited = true;
       S.sellerFiles = {}; renderSellers(); afterMasterLoadedKeepResult();
       setProgress(1, 'Готово');
     } catch (e) {
@@ -745,13 +749,23 @@
     }
   });
   function afterMasterLoadedKeepResult() {
-    const keep = $('#writeResult').cloneNode(true); const logEnabled = !$('#btnLog').disabled;
-    afterMasterLoaded(); $('#writeResult').replaceWith(keep); keep.id = 'writeResult'; $('#btnLog').disabled = !logEnabled;
+    // переносим сами элементы (а не копию), чтобы кнопки в результате продолжали работать
+    const kids = Array.from($('#writeResult').childNodes); const logEnabled = !$('#btnLog').disabled;
+    afterMasterLoaded(); $('#writeResult').replaceChildren(...kids); $('#btnLog').disabled = !logEnabled;
     $('#step5').classList.remove('disabled');
   }
 
   function updWriteLabel() { $('#btnWrite').textContent = S.yd ? 'Записать на Яндекс Диск' : (S.handle && $('#chkInPlace').checked) ? 'Записать в файл' : 'Записать и скачать файл'; }
   $('#chkInPlace').addEventListener('change', updWriteLabel);
+  function masterFileName() {
+    const n = (S.yd && (S.yd.meta && S.yd.meta.name)) || S.masterName || AUTH.fileName || 'Продажи с полок.xlsx';
+    return /\.xlsx$/i.test(n) ? n : n + '.xlsx';
+  }
+  function downloadBtn(label) {
+    return h('button', { class: 'btn ghost small', type: 'button', onclick: () => {
+      if (!S.fileBlob) return; download(S.fileBlob, masterFileName());
+    } }, label);
+  }
   function download(blob, name) {
     const a = h('a', { href: URL.createObjectURL(blob), download: name }); document.body.append(a); a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 60000);
