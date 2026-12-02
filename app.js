@@ -117,6 +117,7 @@
     const info = $('#masterInfo'); info.classList.remove('hidden'); info.className = 'info';
     S.yd = null; S.origBuf = null;
     if (YD.token) {
+      YD.missing = false; YD.error = ''; YD.file = null; YD.many = null;
       try {
         info.textContent = 'Подключаюсь к Яндекс Диску…'; await tick();
         const meta = await ydMeta();
@@ -164,19 +165,19 @@
   }
   $('#btnGd').addEventListener('click', openFromDrive);
 
-  // ---------- Яндекс Диск: доступ только к папке приложения «Приложения/XLM загрузчик» ----------
+  // ---------- Яндекс Диск: доступ только к папке приложения («Приложения/<название приложения>») ----------
   const YD_CLIENT = '4ab4000363334c6cb8476dfd48b9de11';
   const YD_API = 'https://cloud-api.yandex.net/v1/disk';
   const YD_BACKUPS = 12;
-  const YD = { token: null, created: null, missing: false, error: '' };
-  const ydPath = () => 'app:/' + AUTH.fileName;
+  const YD = { token: null, created: null, missing: false, error: '', folder: 'Приложения → XLM Online', file: null };
+  const ydPath = () => 'app:/' + (YD.file || AUTH.fileName);
   const b64 = u8 => { let t = ''; for (let i = 0; i < u8.length; i += 0x8000) t += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(t); };
   async function pwKey(pw, salt, iter, usage) {
     const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
     return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, [usage]);
   }
   async function ydInit(pw) {
-    YD.token = null; YD.created = null; YD.missing = false; YD.error = '';
+    YD.token = null; YD.created = null; YD.missing = false; YD.error = ''; YD.file = null; YD.many = null;
     const A = window.POLKI_YADISK; if (!A || !A.ct) return;
     try {
       const key = await pwKey(pw, unb64(A.salt), A.iter, 'decrypt');
@@ -199,9 +200,20 @@
     if (r.status === 401 || r.status === 403) { const er = new Error('Яндекс Диск не принял ключ доступа (срок истёк или доступ отозван). Подключите Диск заново'); er.auth = true; throw er; }
     return { status: r.status, ok: r.ok, j };
   }
+  async function ydFindFile() {
+    // настоящее имя папки приложения и файл xlsx в ней
+    const r = await ydApi('GET', '/resources', { path: 'app:/', limit: '200', fields: 'path,_embedded.items.name,_embedded.items.type' });
+    if (r.j && r.j.path) YD.folder = String(r.j.path).replace(/^disk:\/?/, '').split('/').filter(Boolean).join(' → ') || YD.folder;
+    const items = ((r.j && r.j._embedded && r.j._embedded.items) || []).filter(i => i.type === 'file' && /\.xlsx$/i.test(i.name) && !/^~\$/.test(i.name));
+    const want = AUTH.fileName.toLowerCase();
+    const pick = items.find(i => i.name.toLowerCase() === want) || items.find(i => /продажи с полок/i.test(i.name)) || (items.length === 1 ? items[0] : null);
+    YD.file = pick ? pick.name : null; YD.many = !pick && items.length > 1 ? items.map(i => i.name) : null;
+    return !!pick;
+  }
   async function ydMeta() {
+    if (!YD.file && !(await ydFindFile())) return null;
     const r = await ydApi('GET', '/resources', { path: ydPath(), fields: 'name,size,modified,md5,revision' });
-    if (r.status === 404) return null;
+    if (r.status === 404) { YD.file = null; if (!(await ydFindFile())) return null; return ydMeta(); }
     if (!r.ok) throw new Error('Яндекс Диск ответил ' + r.status + (r.j && r.j.message ? ': ' + r.j.message : ''));
     return r.j;
   }
@@ -240,7 +252,7 @@
     await ydApi('PUT', '/resources', { path: dir });
     const d = new Date(), p2 = n => String(n).padStart(2, '0');
     const stamp = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}-${p2(d.getMinutes())}-${p2(d.getSeconds())}`;
-    const name = AUTH.fileName.replace(/\.xlsx$/i, '') + ' ' + stamp + '.xlsx';
+    const name = (YD.file || AUTH.fileName).replace(/\.xlsx$/i, '') + ' ' + stamp + '.xlsx';
     const r = await ydApi('POST', '/resources/copy', { from: ydPath(), path: dir + '/' + name, overwrite: 'true' });
     if (!(r.ok || r.status === 202)) throw new Error('не удалось сохранить копию прежней версии (' + r.status + ')');
     await ydWait(r);
@@ -256,9 +268,9 @@
     const box = $('#ydBox'); if (!box) return;
     const parts = [];
     const age = YD.created ? Math.floor((Date.now() - Date.parse(YD.created)) / 86400000) : 0;
-    if (YD.token && S.yd) parts.push(h('div', { class: 'info ok' }, `Файл открыт с Яндекс Диска (папка «Приложения → XLM загрузчик»). Кнопка «Записать» сохранит изменения прямо в него.`));
+    if (YD.token && S.yd) parts.push(h('div', { class: 'info ok' }, `Файл открыт с Яндекс Диска (папка «${YD.folder}»). Кнопка «Записать» сохранит изменения прямо в него.`));
     else if (YD.token && YD.missing) parts.push(h('div', { class: 'info warn' },
-      h('div', {}, `В папке «Приложения → XLM загрузчик» на Яндекс Диске нет файла «${AUTH.fileName}». Пока файл открыт с Google Диска.`),
+      h('div', {}, YD.many ? `В папке «${YD.folder}» на Яндекс Диске несколько файлов xlsx (${YD.many.join(', ')}), непонятно, какой основной. Назовите основной «${AUTH.fileName}». Пока файл открыт с Google Диска.` : `В папке «${YD.folder}» на Яндекс Диске нет файла xlsx. Пока файл открыт с Google Диска.`),
       S.origBuf ? h('button', { class: 'btn primary small', type: 'button', id: 'ydCopyBtn' }, 'Скопировать файл с Google Диска на Яндекс Диск') : null));
     else if (YD.token && YD.error) parts.push(h('div', { class: 'info err' }, 'Яндекс Диск: ' + YD.error));
     else if (YD.error) parts.push(h('div', { class: 'info err' }, 'Яндекс Диск: ' + YD.error));
@@ -700,8 +712,8 @@
         res.removed ? h('div', {}, `Удалено старых строк за период: ${fmt(res.removed)}.`) : null,
         res.nonPos ? h('div', {}, `Не загружено позиций, где возвратов не меньше продаж: ${fmt(res.nonPos)}.`) : null,
         h('div', {}, `Каталог: BOOK_ID заполнено ${auto.setBook.length}, доп. ISBN добавлено ${addAlt.length}, новых позиций ${log.newI.length}, чужих ${log.foreign.length}. Пропущено: ${log.skip.length}.`),
-        ydSaved ? h('div', { class: 'gd-next' }, h('b', {}, `Файл «${AUTH.fileName}» обновлён на Яндекс Диске (папка «Приложения → XLM загрузчик»).`),
-          h('div', { class: 'small muted' }, `Прежняя версия сохранена в «Приложения → XLM загрузчик → Архив» под именем «${ydBak}». Хранятся последние ${YD_BACKUPS} копий.`)) : null,
+        ydSaved ? h('div', { class: 'gd-next' }, h('b', {}, `Файл «${YD.file || AUTH.fileName}» обновлён на Яндекс Диске (папка «${YD.folder}»).`),
+          h('div', { class: 'small muted' }, `Прежняя версия сохранена в «${YD.folder} → Архив» под именем «${ydBak}». Хранятся последние ${YD_BACKUPS} копий.`)) : null,
         S.drive ? h('div', { class: 'gd-next' },
           h('b', {}, 'Обновлённый файл скачан на компьютер. Чтобы он появился по ссылке, загрузите его на Диск новой версией:'),
           h('ol', {},
