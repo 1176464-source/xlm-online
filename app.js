@@ -70,7 +70,7 @@
     let hnd = null;
     try { if (it && it.getAsFileSystemHandle) { const x = await it.getAsFileSystemHandle(); if (x && x.kind === 'file') hnd = x; } } catch (er) { hnd = null; }
     const f = hnd ? await hnd.getFile() : e.dataTransfer.files[0];
-    if (f) { S.handle = hnd; S.drive = null; openMasterFile(f); }
+    if (f) { S.handle = hnd; S.drive = null; S.yd = null; openMasterFile(f); }
   });
   // Chrome/Edge: открываем через File System Access API, чтобы потом сохранить прямо в этот же файл
   // (например, в папку Google Диска, подключённую через Google Drive для компьютера)
@@ -79,13 +79,13 @@
     e.preventDefault();
     try {
       const [hnd] = await window.showOpenFilePicker({ types: [{ description: 'Excel', accept: { 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'] } }] });
-      S.handle = hnd; S.drive = null; openMasterFile(await hnd.getFile());
+      S.handle = hnd; S.drive = null; S.yd = null; openMasterFile(await hnd.getFile());
     } catch (er) { if (er && er.name !== 'AbortError') { console.error(er); fileMaster.click(); } }
   });
-  fileMaster.addEventListener('click', () => { S.handle = null; S.drive = null; });
+  fileMaster.addEventListener('click', () => { S.handle = null; S.drive = null; S.yd = null; });
 
   // ---------- Вход по паролю: пароль расшифровывает ссылку на файл ----------
-  const AUTH = { fileId: null, fileName: 'Продажи с полок + прогноз с продаж.xlsx' };
+  const AUTH = { fileId: null, fileName: 'Продажи с полок + прогноз с продаж.xlsx', pw: null };
   const unb64 = s => Uint8Array.from(atob(s), ch => ch.charCodeAt(0));
   async function unlock(pw) {
     const A = window.POLKI_ACCESS; if (!A || !crypto.subtle) throw new Error('Браузер не поддерживает вход. Обновите браузер');
@@ -98,8 +98,10 @@
     ev.preventDefault();
     const err = $('#loginErr'); err.classList.add('hidden'); $('#loginBtn').disabled = true;
     try {
-      const cfg = await unlock($('#loginPw').value);
-      AUTH.fileId = cfg.fileId; if (cfg.fileName) AUTH.fileName = cfg.fileName;
+      const pw = $('#loginPw').value;
+      const cfg = await unlock(pw);
+      AUTH.fileId = cfg.fileId; if (cfg.fileName) AUTH.fileName = cfg.fileName; AUTH.pw = pw;
+      await ydInit(pw);
       $('#loginPw').value = '';
       $('#login').classList.add('hidden'); $('#appRoot').classList.remove('hidden');
       setTimeout(openFromDrive, 50);
@@ -108,11 +110,29 @@
   }
   $('#loginForm').addEventListener('submit', login);
   function logoutWith(msg) {
-    AUTH.fileId = null; $('#appRoot').classList.add('hidden'); $('#login').classList.remove('hidden');
+    AUTH.fileId = null; AUTH.pw = null; YD.token = null; $('#appRoot').classList.add('hidden'); $('#login').classList.remove('hidden');
     const err = $('#loginErr'); err.textContent = msg; err.classList.remove('hidden'); $('#loginPw').focus();
   }
   async function openFromDrive() {
     const info = $('#masterInfo'); info.classList.remove('hidden'); info.className = 'info';
+    S.yd = null; S.origBuf = null;
+    if (YD.token) {
+      try {
+        info.textContent = 'Подключаюсь к Яндекс Диску…'; await tick();
+        const meta = await ydMeta();
+        if (meta) {
+          const buf = await ydDownload(meta, t => { info.textContent = t; });
+          if (!(buf[0] === 0x50 && buf[1] === 0x4B)) throw new Error('файл на Яндекс Диске не похож на xlsx');
+          S.handle = null; S.drive = null; S.yd = { meta };
+          await openMasterFile(new File([buf], meta.name || AUTH.fileName));
+          renderYd(); return;
+        }
+        YD.missing = true;
+      } catch (e) {
+        console.error(e); YD.error = e.message || String(e);
+      }
+      renderYd();
+    }
     try {
       if (!AUTH.fileId) return logoutWith('Войдите, чтобы загрузить файл');
       info.textContent = 'Подключаюсь к Google Диску…'; await tick();
@@ -134,14 +154,153 @@
       } else buf = new Uint8Array(await r.arrayBuffer());
       if (!(buf[0] === 0x50 && buf[1] === 0x4B)) throw new Error('вместо файла Диск вернул страницу. Проверьте, что у файла включён доступ «Все, у кого есть ссылка»');
       const name = AUTH.fileName;
-      S.handle = null; S.drive = { name };
+      S.handle = null; S.drive = { name }; S.origBuf = buf;
       await openMasterFile(new File([buf], name));
+      renderYd();
     } catch (e) {
       console.error(e); S.drive = null; info.className = 'info err'; info.textContent = 'Не удалось открыть файл с Google Диска: ' + (e.message || e);
-      $('#localBox').open = true;
+      $('#localBox').open = true; renderYd();
     }
   }
   $('#btnGd').addEventListener('click', openFromDrive);
+
+  // ---------- Яндекс Диск: доступ только к папке приложения «Приложения/XLM загрузчик» ----------
+  const YD_CLIENT = '4ab4000363334c6cb8476dfd48b9de11';
+  const YD_API = 'https://cloud-api.yandex.net/v1/disk';
+  const YD_BACKUPS = 12;
+  const YD = { token: null, created: null, missing: false, error: '' };
+  const ydPath = () => 'app:/' + AUTH.fileName;
+  const b64 = u8 => { let t = ''; for (let i = 0; i < u8.length; i += 0x8000) t += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(t); };
+  async function pwKey(pw, salt, iter, usage) {
+    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, [usage]);
+  }
+  async function ydInit(pw) {
+    YD.token = null; YD.created = null; YD.missing = false; YD.error = '';
+    const A = window.POLKI_YADISK; if (!A || !A.ct) return;
+    try {
+      const key = await pwKey(pw, unb64(A.salt), A.iter, 'decrypt');
+      const o = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(A.iv) }, key, unb64(A.ct))));
+      YD.token = o.token; YD.created = o.created || null;
+    } catch (e) { YD.error = 'ключ Яндекс Диска зашифрован другим паролем, подключите Диск заново'; }
+  }
+  async function ydEncryptFile(pw, obj) {
+    const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12)), iter = 600000;
+    const key = await pwKey(pw, salt, iter, 'encrypt');
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(obj))));
+    return '// Ключ доступа к папке приложения на Яндекс Диске, зашифрован паролем сайта (AES-GCM, PBKDF2)\nwindow.POLKI_YADISK = ' + JSON.stringify({ salt: b64(salt), iv: b64(iv), ct: b64(ct), iter }) + ';\n';
+  }
+  async function ydApi(method, path, params, token) {
+    const qs = new URLSearchParams(params || {}).toString();
+    let r;
+    try { r = await fetch(YD_API + path + (qs ? '?' + qs : ''), { method, headers: { Authorization: 'OAuth ' + (token || YD.token), Accept: 'application/json' }, cache: 'no-store' }); }
+    catch (e) { throw new Error('нет связи с Яндекс Диском'); }
+    let j = null; try { j = await r.json(); } catch (e) { /* пустой ответ */ }
+    if (r.status === 401 || r.status === 403) { const er = new Error('Яндекс Диск не принял ключ доступа (срок истёк или доступ отозван). Подключите Диск заново'); er.auth = true; throw er; }
+    return { status: r.status, ok: r.ok, j };
+  }
+  async function ydMeta() {
+    const r = await ydApi('GET', '/resources', { path: ydPath(), fields: 'name,size,modified,md5,revision' });
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error('Яндекс Диск ответил ' + r.status + (r.j && r.j.message ? ': ' + r.j.message : ''));
+    return r.j;
+  }
+  async function ydDownload(meta, onProgress) {
+    const r = await ydApi('GET', '/resources/download', { path: ydPath() });
+    if (!r.ok || !r.j || !r.j.href) throw new Error('не удалось получить ссылку на файл на Яндекс Диске (' + r.status + ')');
+    let f; try { f = await fetch(r.j.href, { credentials: 'omit', cache: 'no-store' }); } catch (e) { throw new Error('браузер не смог скачать файл с Яндекс Диска'); }
+    if (!f.ok) throw new Error('Яндекс Диск отдал файл с ошибкой ' + f.status);
+    const total = +f.headers.get('content-length') || meta.size || 0;
+    const reader = f.body && f.body.getReader ? f.body.getReader() : null;
+    if (!reader) return new Uint8Array(await f.arrayBuffer());
+    const parts = []; let got = 0;
+    for (;;) { const { done, value } = await reader.read(); if (done) break; parts.push(value); got += value.length;
+      onProgress && onProgress(`Скачиваю файл с Яндекс Диска: ${fmt(got / 1048576, 1)}${total ? ' из ' + fmt(total / 1048576, 1) : ''} МБ…`); }
+    const buf = new Uint8Array(got); let o = 0; for (const p of parts) { buf.set(p, o); o += p.length; } return buf;
+  }
+  async function ydWait(r) {
+    if (r.status !== 202 || !r.j || !r.j.href) return;
+    const id = r.j.href.split('/operations/')[1];
+    for (let i = 0; i < 120; i++) {
+      await new Promise(res => setTimeout(res, 1000));
+      const s = await ydApi('GET', '/operations/' + id);
+      if (s.j && s.j.status === 'success') return;
+      if (s.j && s.j.status === 'failed') throw new Error('Яндекс Диск не смог выполнить операцию');
+    }
+    throw new Error('Яндекс Диск слишком долго выполняет операцию');
+  }
+  async function ydUpload(blob, path) {
+    const r = await ydApi('GET', '/resources/upload', { path: path || ydPath(), overwrite: 'true' });
+    if (!r.ok || !r.j || !r.j.href) throw new Error('не удалось получить ссылку для записи на Яндекс Диск (' + r.status + (r.j && r.j.message ? ': ' + r.j.message : '') + ')');
+    let u; try { u = await fetch(r.j.href, { method: r.j.method || 'PUT', body: blob, credentials: 'omit' }); } catch (e) { throw new Error('браузер не смог отправить файл на Яндекс Диск'); }
+    if (!(u.status === 201 || u.status === 202 || u.ok)) throw new Error('Яндекс Диск не принял файл (' + u.status + ')');
+  }
+  async function ydBackup() {
+    const dir = 'app:/Архив';
+    await ydApi('PUT', '/resources', { path: dir });
+    const d = new Date(), p2 = n => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}-${p2(d.getMinutes())}-${p2(d.getSeconds())}`;
+    const name = AUTH.fileName.replace(/\.xlsx$/i, '') + ' ' + stamp + '.xlsx';
+    const r = await ydApi('POST', '/resources/copy', { from: ydPath(), path: dir + '/' + name, overwrite: 'true' });
+    if (!(r.ok || r.status === 202)) throw new Error('не удалось сохранить копию прежней версии (' + r.status + ')');
+    await ydWait(r);
+    try { // храним только последние копии
+      const l = await ydApi('GET', '/resources', { path: dir, limit: '200', sort: '-created', fields: '_embedded.items.name,_embedded.items.path,_embedded.items.created' });
+      const items = (l.j && l.j._embedded && l.j._embedded.items) || [];
+      for (const it of items.slice(YD_BACKUPS)) await ydApi('DELETE', '/resources', { path: 'app:/Архив/' + it.name, permanently: 'true' });
+    } catch (e) { console.warn(e); }
+    return name;
+  }
+
+  function renderYd() {
+    const box = $('#ydBox'); if (!box) return;
+    const parts = [];
+    const age = YD.created ? Math.floor((Date.now() - Date.parse(YD.created)) / 86400000) : 0;
+    if (YD.token && S.yd) parts.push(h('div', { class: 'info ok' }, `Файл открыт с Яндекс Диска (папка «Приложения → XLM загрузчик»). Кнопка «Записать» сохранит изменения прямо в него.`));
+    else if (YD.token && YD.missing) parts.push(h('div', { class: 'info warn' },
+      h('div', {}, `В папке «Приложения → XLM загрузчик» на Яндекс Диске нет файла «${AUTH.fileName}». Пока файл открыт с Google Диска.`),
+      S.origBuf ? h('button', { class: 'btn primary small', type: 'button', id: 'ydCopyBtn' }, 'Скопировать файл с Google Диска на Яндекс Диск') : null));
+    else if (YD.token && YD.error) parts.push(h('div', { class: 'info err' }, 'Яндекс Диск: ' + YD.error));
+    else if (YD.error) parts.push(h('div', { class: 'info err' }, 'Яндекс Диск: ' + YD.error));
+    if (YD.token && age > 330) parts.push(h('div', { class: 'info warn' }, `Ключу доступа к Яндекс Диску ${age} дней. Обычно он действует около года, подключите Диск заново.`));
+    const setup = h('details', { class: 'local', id: 'ydSetup' },
+      h('summary', {}, YD.token ? 'Подключить Яндекс Диск заново' : 'Подключить Яндекс Диск (делается один раз владельцем файла)'),
+      h('ol', { class: 'small' },
+        h('li', {}, h('button', { class: 'btn ghost small', type: 'button', id: 'ydAuthBtn' }, 'Открыть страницу Яндекса'), ' и нажмите «Разрешить» (войдите в аккаунт, на Диске которого будет файл).'),
+        h('li', {}, 'Яндекс покажет ключ доступа (токен). Скопируйте его и вставьте сюда:'),
+        h('li', { style: 'list-style:none' }, h('input', { type: 'password', id: 'ydToken', placeholder: 'Ключ доступа', autocomplete: 'off', style: 'width:100%;max-width:420px' })),
+        h('li', {}, h('button', { class: 'btn primary small', type: 'button', id: 'ydSaveBtn' }, 'Проверить и сохранить ключ'), ' — сайт скачает файл yadisk-access.js. Загрузите его в бакет вместо старого.')),
+      h('div', { class: 'small', id: 'ydSetupMsg' }));
+    box.replaceChildren(...parts, setup);
+    const cp = $('#ydCopyBtn'); if (cp) cp.addEventListener('click', ydCopyFromGoogle);
+    $('#ydAuthBtn').addEventListener('click', () => window.open('https://oauth.yandex.ru/authorize?response_type=token&force_confirm=yes&client_id=' + YD_CLIENT, '_blank', 'noopener'));
+    $('#ydSaveBtn').addEventListener('click', ydSaveToken);
+  }
+  async function ydSaveToken() {
+    const msg = $('#ydSetupMsg'); const raw = ($('#ydToken').value || '').trim();
+    const m = raw.match(/access_token=([^&\s]+)/); const token = m ? m[1] : raw;
+    if (!token) { msg.textContent = 'Вставьте ключ доступа.'; return; }
+    msg.className = 'small'; msg.textContent = 'Проверяю ключ…';
+    try {
+      const r = await ydApi('GET', '/resources', { path: 'app:/', limit: '1' }, token);
+      if (!(r.ok || r.status === 404)) throw new Error('Яндекс Диск ответил ' + r.status + (r.j && r.j.message ? ': ' + r.j.message : ''));
+      if (r.status === 404) await ydApi('PUT', '/resources', { path: 'app:/' }, token);
+      const created = new Date().toISOString();
+      const js = await ydEncryptFile(AUTH.pw, { token, created });
+      download(new Blob([js], { type: 'text/javascript' }), 'yadisk-access.js');
+      YD.token = token; YD.created = created; YD.error = ''; $('#ydToken').value = '';
+      msg.className = 'small ok-t'; msg.textContent = 'Ключ подходит. Файл yadisk-access.js скачан: загрузите его в бакет xlm-online (и пришлите для версии на GitHub). Без него другие компьютеры Диск не увидят.';
+      await openFromDrive();
+      const m2 = $('#ydSetupMsg'); if (m2) { m2.className = 'small ok-t'; m2.textContent = msg.textContent; }
+    } catch (e) { console.error(e); msg.className = 'small err-t'; msg.textContent = 'Ключ не подошёл: ' + (e.message || e); }
+  }
+  async function ydCopyFromGoogle() {
+    const btn = $('#ydCopyBtn'); btn.disabled = true; btn.textContent = 'Копирую на Яндекс Диск…';
+    try {
+      await ydUpload(new Blob([S.origBuf]));
+      await openFromDrive();
+    } catch (e) { console.error(e); btn.disabled = false; btn.textContent = 'Повторить копирование'; alert('Не удалось скопировать: ' + (e.message || e)); }
+  }
 
   function unzipAsync(u8) { return new Promise((res, rej) => fflate.unzip(u8, (err, data) => err ? rej(err) : res(data))); }
   function zipAsync(files) { return new Promise((res, rej) => fflate.zip(files, { level: 6 }, (err, data) => err ? rej(err) : res(data))); }
@@ -164,7 +323,7 @@
   function afterMasterLoaded() {
     const M = S.M; const info = $('#masterInfo'); info.className = 'info ok';
     $('#inPlaceWrap').classList.toggle('hidden', !S.handle);
-    if (S.drive) $('#localBox').open = false;
+    if (S.drive || S.yd) $('#localBox').open = false;
     updWriteLabel();
     const lp = C.lastPeriods(M.source);
     const own = M.catalog.items.filter(i => !i.foreign).length, foreign = M.catalog.items.length - own;
@@ -513,8 +672,19 @@
       const zipped = await zipAsync(files);
       setProgress(0.95, 'Сохраняю…'); await tick();
       const blob = new Blob([zipped], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-      let savedInPlace = false;
-      if (S.handle && $('#chkInPlace') && $('#chkInPlace').checked) {
+      let savedInPlace = false, ydSaved = false, ydBak = '';
+      if (S.yd) {
+        setProgress(0.96, 'Проверяю, не изменился ли файл на Яндекс Диске…'); await tick();
+        const now = await ydMeta();
+        if (!now) throw new Error('файл пропал из папки на Яндекс Диске');
+        if ((now.md5 && S.yd.meta.md5 && now.md5 !== S.yd.meta.md5) || (now.modified !== S.yd.meta.modified && !(now.md5 && now.md5 === S.yd.meta.md5))) throw new Error('пока вы работали, файл на Яндекс Диске изменил кто-то другой. Нажмите «Загрузить заново» и повторите загрузку отчётов');
+        setProgress(0.97, 'Сохраняю копию прежней версии…'); await tick();
+        ydBak = await ydBackup();
+        setProgress(0.98, `Записываю файл на Яндекс Диск (${fmt(blob.size / 1048576, 1)} МБ)…`); await tick();
+        await ydUpload(blob);
+        S.yd.meta = (await ydMeta()) || S.yd.meta; ydSaved = true; savedInPlace = true;
+      }
+      if (!S.yd && S.handle && $('#chkInPlace') && $('#chkInPlace').checked) {
         try {
           let perm = await S.handle.queryPermission({ mode: 'readwrite' });
           if (perm !== 'granted') perm = await S.handle.requestPermission({ mode: 'readwrite' });
@@ -530,6 +700,8 @@
         res.removed ? h('div', {}, `Удалено старых строк за период: ${fmt(res.removed)}.`) : null,
         res.nonPos ? h('div', {}, `Не загружено позиций, где возвратов не меньше продаж: ${fmt(res.nonPos)}.`) : null,
         h('div', {}, `Каталог: BOOK_ID заполнено ${auto.setBook.length}, доп. ISBN добавлено ${addAlt.length}, новых позиций ${log.newI.length}, чужих ${log.foreign.length}. Пропущено: ${log.skip.length}.`),
+        ydSaved ? h('div', { class: 'gd-next' }, h('b', {}, `Файл «${AUTH.fileName}» обновлён на Яндекс Диске (папка «Приложения → XLM загрузчик»).`),
+          h('div', { class: 'small muted' }, `Прежняя версия сохранена в «Приложения → XLM загрузчик → Архив» под именем «${ydBak}». Хранятся последние ${YD_BACKUPS} копий.`)) : null,
         S.drive ? h('div', { class: 'gd-next' },
           h('b', {}, 'Обновлённый файл скачан на компьютер. Чтобы он появился по ссылке, загрузите его на Диск новой версией:'),
           h('ol', {},
@@ -538,7 +710,7 @@
             h('li', {}, `Выберите скачанный файл «${S.masterName}» из папки «Загрузки». Ссылка на файл не изменится, прежняя версия останется в истории.`)),
           h('a', { class: 'btn primary small', href: 'https://drive.google.com/drive/search?q=' + encodeURIComponent(S.masterName.replace(/\.xlsx$/i, '')), target: '_blank', rel: 'noopener' }, 'Открыть Google Диск'),
           h('div', { class: 'small muted' }, 'Загрузить новую версию может только тот, у кого есть права редактора на файл.')) : null,
-        h('div', { class: 'small muted' }, (S.drive ? '' : savedInPlace ? `Изменения сохранены прямо в файл «${S.masterName}». Если он лежит в папке Google Диска, синхронизация пройдёт автоматически; прежняя версия остаётся в истории версий Диска.` : 'Скачанный файл замените вместо старого (или загрузите на Google Диск: ПКМ по файлу → Управление версиями → Загрузить новую версию).') + ' При открытии Excel пересчитает формулы; сводную на вкладке «Компании» обновите: Данные → Обновить всё.')));
+        h('div', { class: 'small muted' }, (S.drive || ydSaved ? '' : savedInPlace ? `Изменения сохранены прямо в файл «${S.masterName}». Если он лежит в папке Google Диска, синхронизация пройдёт автоматически; прежняя версия остаётся в истории версий Диска.` : 'Скачанный файл замените вместо старого (или загрузите на Google Диск: ПКМ по файлу → Управление версиями → Загрузить новую версию).') + ' При открытии Excel пересчитает формулы; сводную на вкладке «Компании» обновите: Данные → Обновить всё.')));
       $('#btnLog').disabled = false;
       // перечитать состояние из нового файла, чтобы можно было продолжить
       setProgress(1, 'Готово. Перечитываю обновлённый файл…'); await tick();
@@ -546,7 +718,7 @@
       S.sellerFiles = {}; renderSellers(); afterMasterLoadedKeepResult();
       setProgress(1, 'Готово');
     } catch (e) {
-      console.error(e); $('#writeResult').replaceChildren(h('div', { class: 'info err' }, 'Ошибка при записи: ' + (e.message || e) + '. Исходный файл не изменён — загрузите его заново.'));
+      console.error(e); $('#writeResult').replaceChildren(h('div', { class: 'info err' }, 'Ошибка при записи: ' + (e.message || e) + (S.yd ? '. Файл на Яндекс Диске не изменён.' : '. Исходный файл не изменён — загрузите его заново.')));
       btn.disabled = false;
     }
   });
@@ -556,7 +728,7 @@
     $('#step5').classList.remove('disabled');
   }
 
-  function updWriteLabel() { $('#btnWrite').textContent = (S.handle && $('#chkInPlace').checked) ? 'Записать в файл' : 'Записать и скачать файл'; }
+  function updWriteLabel() { $('#btnWrite').textContent = S.yd ? 'Записать на Яндекс Диск' : (S.handle && $('#chkInPlace').checked) ? 'Записать в файл' : 'Записать и скачать файл'; }
   $('#chkInPlace').addEventListener('change', updWriteLabel);
   function download(blob, name) {
     const a = h('a', { href: URL.createObjectURL(blob), download: name }); document.body.append(a); a.click();

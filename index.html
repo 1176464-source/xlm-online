@@ -24,7 +24,7 @@
   <div class="wrap top-in">
     <div>
       <h1>Загрузка продаж с полок</h1>
-      <p class="muted">Отчёты продавцов → вкладка «Исходник». Всё считается на вашем компьютере. Основной файл загружается с Google Диска.</p>
+      <p class="muted">Отчёты продавцов → вкладка «Исходник». Всё считается на вашем компьютере. Основной файл загружается с Диска.</p>
     </div>
     <div class="top-actions">
       <button class="btn ghost" id="btnSettings" type="button">Настройки столбцов</button>
@@ -37,11 +37,12 @@
   <section class="step" id="step1">
     <div class="step-h"><span class="num">1</span><h2>Основной файл</h2></div>
     <div class="gd" id="gdBox">
-      <p class="muted small" style="margin:0">Основной файл «Продажи с полок» загружается с Google Диска автоматически после входа.</p>
+      <p class="muted small" style="margin:0">Основной файл «Продажи с полок» загружается с Яндекс Диска (если он подключён) или с Google Диска автоматически после входа.</p>
       <div class="row-btns" style="margin-top:0">
-        <button class="btn primary" id="btnGd" type="button">Загрузить заново с Google Диска</button>
+        <button class="btn primary" id="btnGd" type="button">Загрузить заново</button>
       </div>
     </div>
+    <div id="ydBox"></div>
     <details class="local" id="localBox">
       <summary>Или выбрать файл на компьютере</summary>
     <label class="drop" id="dropMaster">
@@ -120,6 +121,7 @@
 <script src="lib/xlsx.full.min.js"></script>
 <script src="core.js"></script>
 <script src="access.js"></script>
+<script src="yadisk-access.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
