@@ -194,7 +194,7 @@
   async function ydApi(method, path, params, token) {
     const qs = new URLSearchParams(params || {}).toString();
     let r;
-    try { r = await fetch(YD_API + path + (qs ? '?' + qs : ''), { method, headers: { Authorization: 'OAuth ' + (token || YD.token), Accept: 'application/json' }, cache: 'no-store' }); }
+    try { r = await fetch(YD_API + path + (qs ? '?' + qs : ''), { method, referrerPolicy: 'no-referrer', headers: { Authorization: 'OAuth ' + (token || YD.token), Accept: 'application/json' }, cache: 'no-store' }); }
     catch (e) { throw new Error('нет связи с Яндекс Диском'); }
     let j = null; try { j = await r.json(); } catch (e) { /* пустой ответ */ }
     if (r.status === 401 || r.status === 403) { const er = new Error('Яндекс Диск не принял ключ доступа (срок истёк или доступ отозван). Подключите Диск заново'); er.auth = true; throw er; }
@@ -220,7 +220,7 @@
   async function ydDownload(meta, onProgress) {
     const r = await ydApi('GET', '/resources/download', { path: ydPath() });
     if (!r.ok || !r.j || !r.j.href) throw new Error('не удалось получить ссылку на файл на Яндекс Диске (' + r.status + ')');
-    let f; try { f = await fetch(r.j.href, { credentials: 'omit', cache: 'no-store' }); } catch (e) { throw new Error('браузер не смог скачать файл с Яндекс Диска'); }
+    let f; try { f = await fetch(r.j.href, { credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' }); } catch (e) { throw new Error('браузер не смог скачать файл с Яндекс Диска'); }
     if (!f.ok) throw new Error('Яндекс Диск отдал файл с ошибкой ' + f.status);
     const total = +f.headers.get('content-length') || meta.size || 0;
     const reader = f.body && f.body.getReader ? f.body.getReader() : null;
@@ -244,7 +244,7 @@
   async function ydUpload(blob, path) {
     const r = await ydApi('GET', '/resources/upload', { path: path || ydPath(), overwrite: 'true' });
     if (!r.ok || !r.j || !r.j.href) throw new Error('не удалось получить ссылку для записи на Яндекс Диск (' + r.status + (r.j && r.j.message ? ': ' + r.j.message : '') + ')');
-    let u; try { u = await fetch(r.j.href, { method: r.j.method || 'PUT', body: blob, credentials: 'omit' }); } catch (e) { throw new Error('браузер не смог отправить файл на Яндекс Диск'); }
+    let u; try { u = await fetch(r.j.href, { method: r.j.method || 'PUT', body: blob, credentials: 'omit', referrerPolicy: 'no-referrer' }); } catch (e) { throw new Error('браузер не смог отправить файл на Яндекс Диск'); }
     if (!(u.status === 201 || u.status === 202 || u.ok)) throw new Error('Яндекс Диск не принял файл (' + u.status + ')');
   }
   async function ydBackup() {
