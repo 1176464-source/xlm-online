@@ -466,10 +466,10 @@
     if (add.length) xml = xml.replace('</sheetData>', add.join('') + '</sheetData>');
     const lastColName = colName(Math.max(cat.lastCol, colNum(forCol)));
     const ref = `A1:${lastColName}${r}`;
-    xml = xml.replace(/<dimension ref="[^"]*"\/>/, `<dimension ref="${ref}"/>`).replace(/<autoFilter ref="[^"]*"/, `<autoFilter ref="${ref}"`);
+    xml = xml.replace(/<dimension ref="[^"]*"\/>/, `<dimension ref="${ref}"/>`);
+    ({ xml, wbXml: M.wbXml } = syncFilter(xml, M.wbXml, 'Каталог', r));
     cat.maxRow = r; cat.xml = xml;
     M.files[M.sheets['Каталог']] = encode(xml);
-    M.wbXml = M.wbXml.replace(/(<definedName name="_xlnm\._FilterDatabase"[^>]*>)Каталог!\$A\$1:\$[A-Z]+\$\d+/, (s0, g1) => g1 + 'Каталог!$A$1:$' + lastColName + '$' + r);
     return { catalogRows: r };
   }
 
@@ -547,10 +547,22 @@
     }
     const endIdx = xml.lastIndexOf('</sheetData>');
     xml = xml.slice(0, endIdx) + rows.join('') + xml.slice(endIdx);
-    xml = xml.replace(/<dimension ref="A1:([A-Z]+)\d+"\/>/, `<dimension ref="A1:$1${r}"/>`).replace(/<autoFilter ref="A1:([A-Z]+)\d+"/, `<autoFilter ref="A1:$1${r}"`);
-    M.wbXml = M.wbXml.replace(/(<definedName name="_xlnm\._FilterDatabase"[^>]*>)Исходник!\$A\$1:\$([A-Z]+)\$\d+/, (s0, g1, g2) => g1 + 'Исходник!$A$1:$' + g2 + '$' + r);
+    xml = xml.replace(/<dimension ref="A1:([A-Z]+)\d+"\/>/, `<dimension ref="A1:$1${r}"/>`);
+    ({ xml, wbXml: M.wbXml } = syncFilter(xml, M.wbXml, 'Исходник', r));
     M.files[M.sheets['Исходник']] = encode(xml);
     return { added: count, removed, totQ, totR, nonPos, firstRow: lastRow + 1, lastRow: r };
+  }
+
+  // Фильтр листа (<autoFilter>) и скрытое имя _FilterDatabase в workbook.xml должны совпадать,
+  // иначе Excel сообщает об ошибке в файле. Столбцы берём из имени (если есть), строку — последнюю.
+  function syncFilter(xml, wbXml, sheet, r) {
+    const re = new RegExp(`(<definedName\\b[^>]*name="_xlnm\\._FilterDatabase"[^>]*>'?${sheet}'?!)\\$?A\\$?1:\\$?([A-Z]+)\\$?\\d+`);
+    const m = re.exec(wbXml); const fm = /<autoFilter ref="\$?A\$?1:\$?([A-Z]+)\$?\d+"/.exec(xml);
+    const col = m ? m[2] : fm ? fm[1] : null; if (!col) return { xml, wbXml };
+    const ref = `$A$1:$${col}$${r}`;
+    if (m) wbXml = wbXml.replace(re, (s0, g1) => g1 + ref);
+    if (fm) xml = xml.replace(/<autoFilter ref="[^"]*"/, `<autoFilter ref="${ref}"`);
+    return { xml, wbXml };
   }
 
   function finalize(M) {
@@ -563,6 +575,12 @@
       const ct = '[Content_Types].xml';
       M.files[ct] = encode(decode(M.files[ct]).replace(/<Override\b[^>]*calcChain[^>]*\/>/, ''));
     }
+    // [Content_Types].xml и связи — первыми в архиве (некоторые программы этого требуют)
+    const first = ['[Content_Types].xml', '_rels/.rels', 'docProps/core.xml', 'docProps/app.xml', 'xl/workbook.xml', 'xl/_rels/workbook.xml.rels'];
+    const out = {};
+    for (const k of first) if (M.files[k]) out[k] = M.files[k];
+    for (const k of Object.keys(M.files)) if (!(k in out)) out[k] = M.files[k];
+    M.files = out;
     return M.files;
   }
 
