@@ -105,7 +105,7 @@
       progress('Скачиваю «График оплат» с Google Диска…'); await tick();
       const gbuf = await fetchGraf();
       progress('Считаю…'); await tick();
-      const files = await X().unzipAsync(pbuf);
+      const files = D.normalize(await X().unzipAsync(pbuf));
       const wb = XLSX.read(gbuf, { type: 'array', cellFormula: false, cellHTML: false, cellText: false });
       const months = D.targetMonths(); const agg = D.aggregate(XLSX, wb, months); const plan = D.plan(files, agg, months);
       Object.assign(ST, { proto: { meta, buf: pbuf }, files, agg, plan, when: new Date(), result: null });

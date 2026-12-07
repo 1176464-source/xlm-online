@@ -187,6 +187,22 @@
   // ---------- План изменений ----------
   const INC_ROWS = { label: { 3: 'выручка от существующего каталога опт', 4: 'выручка от предзаказов', 5: 'выручка от новинок', 6: 'выручка от существующего каталога маркетплейсы', 7: 'выручка от новинок', 8: 'выручка от партнерских заказов', 9: 'прочие доходы', 13: 'кредитование', 26: 'опт', 27: 'мп', 28: 'проч', 29: 'кредит' } };
 
+  // Файл, пересохранённый сторонним редактором, может хранить разметку с префиксом («<s:c>» вместо «<c>»).
+  // Приводим такие части к обычному виду, чтобы чтение и запись ячеек работали одинаково.
+  function normalize(files) {
+    for (const k of Object.keys(files)) {
+      if (!/\.(xml|rels)$/.test(k)) continue;
+      let t = td.decode(files[k]);
+      const m = t.match(/xmlns:(\w+)="http:\/\/schemas\.openxmlformats\.org\/spreadsheetml\/2006\/main"/);
+      if (!m || t.indexOf('<' + m[1] + ':') < 0) continue;
+      if (/<[\w:]+[^>]*\sxmlns="/.test(t.slice(0, 600))) continue;
+      const p = m[1];
+      t = t.split('</' + p + ':').join('</').split('<' + p + ':').join('<').replace('xmlns:' + p + '="', 'xmlns="');
+      files[k] = te.encode(t);
+    }
+    return files;
+  }
+
   function readPrototype(files) {
     const paths = sheetPaths(files); const sst = sharedStrings(files);
     for (const n of ['Доходы', 'Расходы']) if (!paths[n]) throw new Error(`в прототипе нет вкладки «${n}»`);
@@ -321,5 +337,5 @@
     const o = {}; for (const k of first) if (files[k]) o[k] = files[k]; for (const k of Object.keys(files)) if (!(k in o)) o[k] = files[k]; return o;
   }
 
-  root.DDSCore = { MONTHS, monthName, hdrMonth, num, targetMonths, aggregate, plan, apply, ordered, closedMonth, serialToStr, lastDaySerial, expandShared, shiftFormula, getCell, setCell, sheetPaths, sharedStrings, colOf, INC_SHEET, EXP_SHEETS };
+  root.DDSCore = { normalize, MONTHS, monthName, hdrMonth, num, targetMonths, aggregate, plan, apply, ordered, closedMonth, serialToStr, lastDaySerial, expandShared, shiftFormula, getCell, setCell, sheetPaths, sharedStrings, colOf, INC_SHEET, EXP_SHEETS };
 })(typeof window !== 'undefined' ? window : globalThis);
