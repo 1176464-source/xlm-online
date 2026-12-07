@@ -24,13 +24,19 @@
   };
 
   // ---------- Вкладки сайта ----------
+  const TABS = {
+    sales: ['Загрузка продаж с полок', 'Отчёты продавцов → вкладка «Исходник». Всё считается на вашем компьютере. Основной файл загружается с Диска.'],
+    dds: ['Внесение данных ДДС', 'Факт прошедшего и текущего месяца и сверка плановых расходов до конца 2027 года по «Графику оплат» → прототип Cash Flow на Яндекс Диске.'],
+    rm: ['Редактирование готовности макетов', 'Изменение месяца готовности к печати в Road Map со сдвигом выхода тиража и продаж → прототип Cash Flow на Яндекс Диске.'],
+  };
   function showTab(t) {
     document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
     $('#tabSales').classList.toggle('hidden', t !== 'sales'); $('#tabDds').classList.toggle('hidden', t !== 'dds');
+    const rm = $('#tabRm'); if (rm) rm.classList.toggle('hidden', t !== 'rm');
     $('#btnSettings').classList.toggle('hidden', t !== 'sales');
-    $('#topTitle').textContent = t === 'dds' ? 'Внесение данных ДДС' : 'Загрузка продаж с полок';
-    $('#topSub').textContent = t === 'dds' ? 'Факт прошедшего и текущего месяца и сверка плановых расходов до конца 2027 года по «Графику оплат» → прототип Cash Flow на Яндекс Диске.' : 'Отчёты продавцов → вкладка «Исходник». Всё считается на вашем компьютере. Основной файл загружается с Диска.';
+    $('#topTitle').textContent = TABS[t][0]; $('#topSub').textContent = TABS[t][1];
     if (t === 'dds') renderStatus();
+    if (t === 'rm' && window.RMUI) window.RMUI.status();
   }
   document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
 
@@ -55,6 +61,7 @@
     let u; try { u = await fetch(r.j.href, { method: r.j.method || 'PUT', body: blob, credentials: 'omit', referrerPolicy: 'no-referrer' }); } catch (e) { throw new Error('браузер не смог отправить файл на Яндекс Диск'); }
     if (!(u.status === 201 || u.status === 202 || u.ok)) throw new Error('Яндекс Диск не принял файл (' + u.status + ')');
   }
+  window.DDSUI.io = { ydMeta: (...a) => ydMeta(...a), ydGet: (...a) => ydGet(...a), ydPut: (...a) => ydPut(...a), ydBackup: (...a) => ydBackup(...a), protoPath: () => protoPath(), cfg: () => ST.cfg };
   async function ydBackup() {
     const api = X().ydApi, dir = 'app:/Архив'; await api('PUT', '/resources', { path: dir });
     const d = new Date(), p2 = n => String(n).padStart(2, '0');

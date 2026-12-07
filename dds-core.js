@@ -403,5 +403,5 @@
     const o = {}; for (const k of first) if (files[k]) o[k] = files[k]; for (const k of Object.keys(files)) if (!(k in o)) o[k] = files[k]; return o;
   }
 
-  root.DDSCore = { normalize, MONTHS, monthName, hdrMonth, num, targetMonths, futureMonths, aggregate, plan, apply, ordered, closedMonth, serialToStr, lastDaySerial, expandShared, shiftFormula, getCell, setCell, sheetPaths, sharedStrings, colOf, INC_SHEET, EXP_SHEETS };
+  root.DDSCore = { colNum, colName, normalize, MONTHS, monthName, hdrMonth, num, targetMonths, futureMonths, aggregate, plan, apply, ordered, closedMonth, serialToStr, lastDaySerial, expandShared, shiftFormula, getCell, setCell, sheetPaths, sharedStrings, colOf, INC_SHEET, EXP_SHEETS };
 })(typeof window !== 'undefined' ? window : globalThis);
