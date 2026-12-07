@@ -10,6 +10,7 @@
 
   const norm = s => String(s == null ? '' : s).replace(/[\s\u00a0]+/g, ' ').trim().toLowerCase();
   const monthName = ym => MONTHS[ym % 100 - 1] + ' ' + Math.floor(ym / 100);
+  const fmtMoney = n => (Math.round((n || 0) * 100) / 100).toLocaleString('ru-RU', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
   const r2 = n => Math.round((n || 0) * 100) / 100;
 
   // «2026 ДЕКАБРЬ», «Ноябрь 2026», «Сентябрь2026» → 202612 и т.п.
@@ -31,6 +32,19 @@
     const prev = m === 1 ? (y - 1) * 100 + 12 : y * 100 + m - 1;
     return [prev, y * 100 + m];
   }
+
+  // будущие месяцы: три ближайших после текущего (все статьи) и далее до конца последнего года прототипа (выборочные статьи)
+  function futureMonths(d) {
+    const cur = targetMonths(d)[1], lim = LAST_YEAR * 100 + 12; const near = [], far = [];
+    let ym = cur;
+    for (let i = 1; i < 60; i++) { ym = ym % 100 === 12 ? (Math.floor(ym / 100) + 1) * 100 + 1 : ym + 1; if (ym > lim) break; (i <= 3 ? near : far).push(ym); }
+    return { near, far };
+  }
+  // статьи, которые сверяются в дальних месяцах
+  const FAR_ARTS = ['выплаты по кредитам', 'выплаты по кредитам маркетплейсов', 'сочи', 'выдача займов', 'выплаты собственнику', 'налоги подоходные', 'налоги', 'ндс', 'фот', 'аренда офиса и склада', 'транспортные расходы', 'прочие расходы (связь, юрист и т.п.)', 'выплаты на поддержку фтг'];
+  // статьи, по которым только предупреждаем о расхождении (решение владельца 07.12.2026)
+  const WARN_ONLY = k => k.startsWith('оплата печати') || k.startsWith('оплата новых лицензий');
+  const OTHER_CREDIT = 'выплаты по кредитам';
 
   // ---------- Чтение «Графика оплат» (SheetJS workbook) ----------
   function aggregate(XLSX, wb, months) {
@@ -215,7 +229,7 @@
   }
   const label = (xml, ref, sst) => { const c = getCell(xml, ref, sst); return c && c.v != null ? String(c.v) : ''; };
 
-  function plan(files, agg, months) {
+  function plan(files, agg, months, fut) {
     const P = readPrototype(files); const sst = P.sst;
     // проверка структуры «Доходов»
     for (const [r, want] of Object.entries(INC_ROWS.label)) {
@@ -266,13 +280,62 @@
       }
       for (const [k, e] of Object.entries(A.exp)) if (!used.has(k)) unknownArt.push({ ym, name: e.name, sum: e.sum, mp: k === MP_CREDIT });
     }
+    const kind = {}; months.forEach(ym => { kind[ym] = 'fact'; });
+    const notes = []; let allMonths = months.slice();
+    if (fut && fut.agg) {
+      const kp = P.paths['Кредиты']; const kx = kp ? txt(files, kp) : null;
+      // строки вкладки «Кредиты»: столбец A — год (только в первой строке года), B — месяц
+      const kRow = {};
+      if (kx) { let y = null; for (let r = 3; r <= 200; r++) { const a = getCell(kx, 'A' + r, sst), b = label(kx, 'B' + r, sst); const av = a ? num(a.v) : null; if (av && av > 2000 && av < 2100) y = av; const k = MON_RE.findIndex(p => p === 'ма' ? /^ма[йя]$/.test(norm(b)) : norm(b).startsWith(p)); if (y && k >= 0) kRow[y * 100 + k + 1] = r; } }
+      const kSum = (r, c1, c2) => { let t = 0; for (let c = colNum(c1); c <= colNum(c2); c++) t += numV(getCell(kx, colName(c) + r, sst)); return r2(t); };
+      const expRows = []; for (let r = 3; r <= 24; r++) { const b = label(P.exp, 'B' + r, sst); if (b.trim() && !/^итого/i.test(b.trim())) expRows.push({ row: r, key: norm(b), name: b.trim() }); }
+      const known = new Set(expRows.map(e => e.key));
+      const groups = [['near', fut.near || []], ['far', fut.far || []]];
+      for (const [kd, list] of groups) for (const ym of list) {
+        let col; try { col = colOf(ym); } catch (e) { continue; }
+        const hdrE = norm(label(P.exp, col + '2', sst)), mn = norm(MONTHS[ym % 100 - 1]);
+        if (hdrE && !hdrE.startsWith(mn)) throw new Error(`на вкладке «Расходы» в столбце ${col} стоит «${hdrE}», а ожидался ${MONTHS[ym % 100 - 1]}`);
+        if (!fut.agg.src[ym] || !fut.agg.src[ym].exp) { notes.push({ ym, text: `в «Обязательствах по месяцам» нет раздела «${monthName(ym)}», месяц не проверялся` }); continue; }
+        kind[ym] = kd; allMonths.push(ym);
+        const A = fut.agg.res[ym];
+        for (const er of expRows) {
+          if (kd === 'far' && !FAR_ARTS.includes(er.key)) continue;
+          const c = getCell(P.exp, col + er.row, sst); const was = r2(numV(c));
+          const e = A.exp[er.key]; const g = r2(e ? e.sum : 0);
+          const base = { ym, kind: kd, tab: 'Расходы', row: er.row, article: er.name, was };
+          if (er.key === MP_CREDIT) {
+            const kr = kRow[ym]; if (!kx || !kr) { notes.push({ ym, text: `на вкладке «Кредиты» не найдена строка за ${monthName(ym)}, кредиты МП не проверены` }); continue; }
+            const v = kSum(kr, 'C', 'J'); const f = `'Кредиты'!V${kr}`; const fOk = c && c.f != null && c.f.replace(/\$/g, '') === f;
+            lines.push(Object.assign(base, { now: v, diff: r2(v - was), src: `вкладка «Кредиты», ${MONTHS[ym % 100 - 1].toLowerCase()} (V${kr})` + (fOk ? '' : '; восстановлена ссылка на вкладку «Кредиты»') }));
+            if (!fOk || Math.abs(v - was) >= 0.005) changes.push({ sheet: 'exp', ref: col + er.row, val: { f, v } });
+            if (Math.abs(g) >= 0.005 && Math.abs(g - v) >= 0.005) notes.push({ ym, text: `«${er.name}»: в «Обязательствах» ${fmtMoney(g)}, на вкладке «Кредиты» ${fmtMoney(v)} — взято по вкладке «Кредиты»` });
+            continue;
+          }
+          if (WARN_ONLY(er.key)) {
+            const srcName = c && c.f ? (/Бюджеты на печать/.test(c.f) ? '«Бюджеты на печать»' : /Road Map/.test(c.f) ? 'Road Map' : 'формула ' + c.f) : 'значение в прототипе';
+            const d = r2(was - g);
+            lines.push(Object.assign(base, { now: was, diff: 0, ref: g, warn: Math.abs(d) >= 0.005, src: `не исправляется, остаётся ${srcName}` + (Math.abs(d) >= 0.005 ? `; в «Обязательствах» ${fmtMoney(g)}, расхождение ${fmtMoney(d)}` : '; совпадает с «Обязательствами»') }));
+            if (Math.abs(d) >= 0.005) notes.push({ ym, warn: true, text: `«${er.name}»: в прототипе ${fmtMoney(was)} (${srcName}), в «Обязательствах» ${fmtMoney(g)}, расхождение ${fmtMoney(d)}. Не исправляется` });
+            continue;
+          }
+          let src = 'Обязательства по месяцам, статья «' + er.name + '»';
+          if (er.key === OTHER_CREDIT && kx && kRow[ym]) {
+            const w = kSum(kRow[ym], 'L', 'R');
+            if (Math.abs(w - g) >= 0.005) { src += `; на вкладке «Кредиты» ${fmtMoney(w)}`; notes.push({ ym, warn: true, text: `«${er.name}»: в «Обязательствах» ${fmtMoney(g)}, на вкладке «Кредиты» (кредиты прочие) ${fmtMoney(w)}, расхождение ${fmtMoney(r2(g - w))}. Взято по «Обязательствам»` }); }
+          }
+          lines.push(Object.assign(base, { now: g, diff: r2(g - was), src }));
+          if (Math.abs(g - was) >= 0.005) changes.push({ sheet: 'exp', ref: col + er.row, val: g || null });
+        }
+        for (const [k, e] of Object.entries(A.exp)) if (!known.has(k)) unknownArt.push({ ym, name: e.name, sum: e.sum, mp: false });
+      }
+    }
     const tot = {};
-    for (const ym of months) {
+    for (const ym of allMonths) {
       const L = lines.filter(l => l.ym === ym);
       const s = (tab, k) => r2(L.filter(l => l.tab === tab).reduce((a, l) => a + l[k], 0));
       tot[ym] = { incWas: s('Доходы', 'was'), incNow: s('Доходы', 'now'), expWas: s('Расходы', 'was'), expNow: s('Расходы', 'now') };
     }
-    return { months, lines, changes, unknownArt, tot, blockStart, blockEnd };
+    return { months: allMonths, fact: months, kind, notes, lines, changes, unknownArt, tot, blockStart, blockEnd };
   }
 
   function lastDaySerial(ym) { const y = Math.floor(ym / 100), m = ym % 100; return Math.round((Date.UTC(y, m, 0) - Date.UTC(1899, 11, 30)) / 864e5); }
@@ -308,8 +371,11 @@
       const rows = [];
       for (const ym of pl.months) {
         const L = pl.lines.filter(l => l.ym === ym && Math.abs(l.diff) >= 0.005);
-        for (const l of L) rows.push([ts, monthName(ym), l.tab, l.article, l.was, l.now, l.diff, l.src]);
+        const fact = !pl.kind || pl.kind[ym] === 'fact';
+        if (!fact && !L.length) continue;
+        for (const l of L) rows.push([ts, monthName(ym) + (fact ? '' : ' (план)'), l.tab, l.article, l.was, l.now, l.diff, l.src]);
         const t = pl.tot[ym];
+        if (!fact) { rows.push([ts, monthName(ym) + ' (план)', 'Расходы', 'Расходы ИТОГО (по проверяемым статьям)', t.expWas, t.expNow, r2(t.expNow - t.expWas), '']); continue; }
         rows.push([ts, monthName(ym), 'Доходы', 'Доходы ИТОГО (по загружаемым статьям)', t.incWas, t.incNow, r2(t.incNow - t.incWas), L.length ? '' : 'без изменений']);
         rows.push([ts, monthName(ym), 'Расходы', 'Расходы ИТОГО (по загружаемым статьям)', t.expWas, t.expNow, r2(t.expNow - t.expWas), '']);
       }
@@ -337,5 +403,5 @@
     const o = {}; for (const k of first) if (files[k]) o[k] = files[k]; for (const k of Object.keys(files)) if (!(k in o)) o[k] = files[k]; return o;
   }
 
-  root.DDSCore = { normalize, MONTHS, monthName, hdrMonth, num, targetMonths, aggregate, plan, apply, ordered, closedMonth, serialToStr, lastDaySerial, expandShared, shiftFormula, getCell, setCell, sheetPaths, sharedStrings, colOf, INC_SHEET, EXP_SHEETS };
+  root.DDSCore = { normalize, MONTHS, monthName, hdrMonth, num, targetMonths, futureMonths, aggregate, plan, apply, ordered, closedMonth, serialToStr, lastDaySerial, expandShared, shiftFormula, getCell, setCell, sheetPaths, sharedStrings, colOf, INC_SHEET, EXP_SHEETS };
 })(typeof window !== 'undefined' ? window : globalThis);

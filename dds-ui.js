@@ -29,7 +29,7 @@
     $('#tabSales').classList.toggle('hidden', t !== 'sales'); $('#tabDds').classList.toggle('hidden', t !== 'dds');
     $('#btnSettings').classList.toggle('hidden', t !== 'sales');
     $('#topTitle').textContent = t === 'dds' ? 'Внесение данных ДДС' : 'Загрузка продаж с полок';
-    $('#topSub').textContent = t === 'dds' ? 'Факт и план прошедшего и текущего месяца из «Графика оплат» → прототип Cash Flow на Яндекс Диске.' : 'Отчёты продавцов → вкладка «Исходник». Всё считается на вашем компьютере. Основной файл загружается с Диска.';
+    $('#topSub').textContent = t === 'dds' ? 'Факт прошедшего и текущего месяца и сверка плановых расходов до конца 2027 года по «Графику оплат» → прототип Cash Flow на Яндекс Диске.' : 'Отчёты продавцов → вкладка «Исходник». Всё считается на вашем компьютере. Основной файл загружается с Диска.';
     if (t === 'dds') renderStatus();
   }
   document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
@@ -88,7 +88,10 @@
     else if (!ST.cfg) parts.push(el('div', { class: 'info err' }, 'Не удалось прочитать настройки вкладки (dds-access.js). Обновите файлы сайта.'));
     else {
       parts.push(el('div', { class: 'info' }, `Прототип: «${ST.cfg.protoName}» в папке «${X().YD.folder}» на Яндекс Диске. Источник: Google Таблица «График оплат и задолженности» (только чтение).`));
-      const [a, b] = D.targetMonths(); parts.push(el('div', { class: 'muted small' }, `Месяцы загрузки по сегодняшней дате: ${D.monthName(a)} (прошедший) и ${D.monthName(b)} (текущий).`));
+      const [a, b] = D.targetMonths(); const F = D.futureMonths();
+      parts.push(el('div', { class: 'muted small' }, `Месяцы загрузки по сегодняшней дате: ${D.monthName(a)} (прошедший) и ${D.monthName(b)} (текущий).` +
+        (F.near.length ? ` Сверка всех статей расходов: ${D.monthName(F.near[0])} – ${D.monthName(F.near[F.near.length - 1])}.` : '') +
+        (F.far.length ? ` Сверка основных статей: ${D.monthName(F.far[0])} – ${D.monthName(F.far[F.far.length - 1])}.` : '')));
     }
     box.replaceChildren(...parts);
     $('#ddsCheck').disabled = !(X() && X().YD.token && ST.cfg);
@@ -107,7 +110,10 @@
       progress('Считаю…'); await tick();
       const files = D.normalize(await X().unzipAsync(pbuf));
       const wb = XLSX.read(gbuf, { type: 'array', cellFormula: false, cellHTML: false, cellText: false });
-      const months = D.targetMonths(); const agg = D.aggregate(XLSX, wb, months); const plan = D.plan(files, agg, months);
+      const months = D.targetMonths(); const agg = D.aggregate(XLSX, wb, months);
+      const F = D.futureMonths(); const fm = F.near.concat(F.far);
+      const fagg = fm.length ? D.aggregate(XLSX, wb, fm) : null;
+      const plan = D.plan(files, agg, months, fagg ? { near: F.near, far: F.far, agg: fagg } : null);
       Object.assign(ST, { proto: { meta, buf: pbuf }, files, agg, plan, when: new Date(), result: null });
       renderPlan(); progress('');
       $('#ddsWrite').disabled = false;
@@ -122,7 +128,7 @@
     const cmText = $('#ddsCloseText'); const nv = D.lastDaySerial(P.months[0]);
     cmText.textContent = cm ? `Сдвинуть «Последний закрытый месяц» на вкладке «Настройки»: сейчас ${D.serialToStr(cm.v)}, станет ${D.serialToStr(nv)}` : 'На вкладке «Настройки» не найден «Последний закрытый месяц»';
     $('#ddsCloseWrap').classList.toggle('hidden', !cm || cm.v === nv);
-    for (const ym of P.months) {
+    for (const ym of P.fact || P.months) {
       const L = P.lines.filter(l => l.ym === ym); const t = P.tot[ym];
       const dInc = t.incNow - t.incWas, dExp = t.expNow - t.expWas;
       const rows = [];
@@ -133,10 +139,29 @@
         rows.push(el('tr', { class: 'tot' }, el('td', {}, tab), el('td', {}, tab + ' ИТОГО (по загружаемым статьям)'), el('td', { class: 'n' }, money(tw[0])), el('td', { class: 'n' }, money(tw[1])), el('td', { class: 'n' }, money(tw[1] - tw[0])), el('td', {})));
       }
       rows.push(el('tr', { class: 'tot' }, el('td', {}), el('td', {}, 'Влияние на остаток денег на конец месяца'), el('td', {}), el('td', {}), el('td', { class: 'n ' + (dInc - dExp >= 0 ? 'pos' : 'neg') }, money(dInc - dExp)), el('td', { class: 'small muted' }, 'и на все следующие месяцы Cash Flow')));
-      out.push(el('h3', {}, D.monthName(ym) + (ym === P.months[0] ? ' (прошедший)' : ' (текущий)')),
+      out.push(el('h3', {}, D.monthName(ym) + (ym === (P.fact || P.months)[0] ? ' (прошедший)' : ' (текущий)')),
         el('div', { class: 'muted small' }, `Строк в «Поступлениях ДС»: ${A.res[ym].incRows}; в «Обязательствах по месяцам»: ${A.res[ym].expRows}.`),
         el('div', { class: 'tblwrap' }, el('table', { class: 'tbl dds' }, el('thead', {}, el('tr', {}, el('th', {}, 'Вкладка'), el('th', {}, 'Статья'), el('th', { class: 'n' }, 'Было'), el('th', { class: 'n' }, 'Стало'), el('th', { class: 'n' }, 'Отклонение'), el('th', {}, 'Откуда'))), el('tbody', {}, rows))));
     }
+    // будущие месяцы: одна таблица на группу, только статьи с изменениями или расхождениями
+    const kd = P.kind || {};
+    for (const [g, title, hint] of [['near', 'Ближайшие 3 месяца — все статьи расходов', 'Сверка с вкладкой «Обязательства по месяцам». Кредиты МП — по вкладке «Кредиты». Печать и лицензии не исправляются, только предупреждение о расхождении.'],
+      ['far', 'До конца 2027 года — основные статьи расходов', 'Кредиты, кредиты МП (по вкладке «Кредиты»), Сочи, займы, выплаты собственнику, налоги, НДС, ФОТ, аренда, транспорт, прочие, ФТГ.']]) {
+      const ms = P.months.filter(ym => kd[ym] === g); if (!ms.length) continue;
+      const rows = []; let same = 0, dSum = 0;
+      for (const ym of ms) {
+        const L = P.lines.filter(l => l.ym === ym);
+        const show = L.filter(l => Math.abs(l.diff) >= 0.005 || l.warn); same += L.length - show.length;
+        for (const l of show) rows.push(el('tr', { class: Math.abs(l.diff) >= 0.005 ? 'chg' : 'wrn' }, el('td', {}, D.monthName(ym)), el('td', {}, l.article), el('td', { class: 'n' }, money(l.was)), el('td', { class: 'n' }, money(l.now)), el('td', { class: 'n ' + (l.diff > 0 ? 'neg' : l.diff < 0 ? 'pos' : '') }, money(l.diff)), el('td', { class: 'small muted' }, l.src)));
+        const t = P.tot[ym]; dSum += t.expNow - t.expWas;
+      }
+      if (!rows.length) rows.push(el('tr', {}, el('td', { colspan: '6', class: 'muted' }, 'Расхождений нет.')));
+      rows.push(el('tr', { class: 'tot' }, el('td', {}), el('td', {}, 'Изменение расходов за период'), el('td', {}), el('td', {}), el('td', { class: 'n ' + (dSum > 0 ? 'neg' : dSum < 0 ? 'pos' : '') }, money(dSum)), el('td', { class: 'small muted' }, `остаток на конец периода изменится на ${money(-dSum)}`)));
+      out.push(el('h3', {}, title + ` (${D.monthName(ms[0])} – ${D.monthName(ms[ms.length - 1])})`), el('div', { class: 'muted small' }, hint + (same ? ` Совпадают и не показаны: ${same} строк.` : '')),
+        el('div', { class: 'tblwrap' }, el('table', { class: 'tbl dds' }, el('thead', {}, el('tr', {}, el('th', {}, 'Месяц'), el('th', {}, 'Статья'), el('th', { class: 'n' }, 'Было'), el('th', { class: 'n' }, 'Стало'), el('th', { class: 'n' }, 'Отклонение'), el('th', {}, 'Откуда'))), el('tbody', {}, rows))));
+    }
+    const notes = (P.notes || []).map(n => `${D.monthName(n.ym)}: ${n.text}`);
+    if (notes.length) out.push(el('div', { class: 'info warn' }, el('b', {}, 'Расхождения в плановых месяцах:'), el('ul', {}, notes.map(w => el('li', {}, w)))));
     const warns = A.warn.map(w => `${D.monthName(w.ym)}, «${w.sheet}»${w.row ? ', строка ' + w.row : ''}${w.name ? ' (' + w.name + (w.amount != null ? ', ' + money(w.amount) : '') + ')' : ''}: ${w.text}`)
       .concat(P.unknownArt.map(u => `${D.monthName(u.ym)}: статья «${u.name}» на ${money(u.sum)} ${u.mp ? 'не переносится — выплаты по кредитам маркетплейсов берутся с вкладки «Кредиты»' : 'не найдена на вкладке «Расходы», сумма не учтена'}`));
     if (warns.length) out.unshift(el('div', { class: 'info warn' }, el('b', {}, 'Обратите внимание:'), el('ul', {}, warns.map(w => el('li', {}, w)))));
@@ -175,8 +200,9 @@
   function exportDiff() {
     const P = ST.plan; if (!P) return;
     const rows = [['Месяц', 'Вкладка', 'Статья', 'Было', 'Стало', 'Отклонение', 'Откуда']];
-    for (const l of P.lines) rows.push([D.monthName(l.ym), l.tab, l.article, l.was, l.now, l.diff, l.src]);
-    for (const ym of P.months) { const t = P.tot[ym]; rows.push([D.monthName(ym), 'Доходы', 'Доходы ИТОГО', t.incWas, t.incNow, t.incNow - t.incWas, ''], [D.monthName(ym), 'Расходы', 'Расходы ИТОГО', t.expWas, t.expNow, t.expNow - t.expWas, '']); }
+    const kd = P.kind || {}; const mn = ym => D.monthName(ym) + (kd[ym] && kd[ym] !== 'fact' ? ' (план)' : '');
+    for (const l of P.lines) rows.push([mn(l.ym), l.tab, l.article, l.was, l.now, l.diff, l.src]);
+    for (const ym of P.fact || P.months) { const t = P.tot[ym]; rows.push([D.monthName(ym), 'Доходы', 'Доходы ИТОГО', t.incWas, t.incNow, t.incNow - t.incWas, ''], [D.monthName(ym), 'Расходы', 'Расходы ИТОГО', t.expWas, t.expNow, t.expNow - t.expWas, '']); }
     const wb = XLSX.utils.book_new(); const ws = XLSX.utils.aoa_to_sheet(rows); ws['!cols'] = [{ wch: 14 }, { wch: 10 }, { wch: 48 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 60 }];
     XLSX.utils.book_append_sheet(wb, ws, 'Было vs Стало');
     XLSX.writeFile(wb, `ДДС было vs стало ${new Date().toLocaleDateString('ru-RU')}.xlsx`);

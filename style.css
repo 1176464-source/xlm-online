@@ -152,6 +152,7 @@ details.local summary { cursor: pointer; color: var(--muted, #666); font-size: 1
 .tblwrap { overflow-x: auto; margin: 6px 0 16px; }
 .tbl.dds td.n, .tbl.dds th.n { white-space: nowrap; }
 .tbl.dds tr.chg td { background: var(--warn-soft); }
+.tbl.dds tr.wrn td { background: var(--warn-soft); color: var(--text-muted, inherit); }
 .tbl.dds tr.tot td { font-weight: 600; border-top: 2px solid var(--border); }
 .tbl.dds td.pos { color: var(--ok); }
 .tbl.dds td.neg { color: var(--err); }
