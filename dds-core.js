@@ -235,12 +235,12 @@
       if (hdrI && !hdrI.startsWith(mn)) throw new Error(`на вкладке «Доходы» в столбце ${col} стоит «${hdrI}», а ожидался ${MONTHS[ym % 100 - 1]}`);
       if (hdrE && !hdrE.startsWith(mn)) throw new Error(`на вкладке «Расходы» в столбце ${col} стоит «${hdrE}», а ожидался ${MONTHS[ym % 100 - 1]}`);
       const A = agg.res[ym]; const ci = r => getCell(P.inc, col + r, sst); const ce = r => getCell(P.exp, col + r, sst);
-      const mp9 = numV(getCell(P.exp, prev + '9', sst));
+      const mp9 = numV(getCell(P.exp, col + '9', sst)); // выплаты по кредитам МП того же месяца, как в исходном файле
       const incPlan = [
         { row: 3, val: r2(A.inc['Опт']), f: `${col}26`, src: 'Поступления ДС, тип «Опт»' },
         { row: 4, val: 0, f: null, src: 'предзаказы за прошедший и текущий месяц не заполняются' },
         { row: 5, val: 0, f: null, src: 'новинки за прошедший и текущий месяц не заполняются' },
-        { row: 6, val: r2(A.inc['МП'] + mp9), f: `${col}27+'Расходы'!${prev}9`, src: `Поступления ДС, тип «МП» + выплаты по кредитам МП за ${MONTHS[(ym % 100 + 10) % 12].toLowerCase()} (Расходы!${prev}9)` },
+        { row: 6, val: r2(A.inc['МП'] + mp9), f: `${col}27+'Расходы'!${col}9`, src: `Поступления ДС, тип «МП» + выплаты по кредитам МП за ${MONTHS[ym % 100 - 1].toLowerCase()} (Расходы!${col}9)` },
         { row: 7, val: 0, f: null, src: 'новинки за прошедший и текущий месяц не заполняются' },
         { row: 8, val: 0, f: null, src: 'партнерские заказы за прошедший и текущий месяц не заполняются' },
         { row: 9, val: r2(A.inc['Прочие']), f: `${col}28`, src: 'Поступления ДС, тип «Прочие»' },
