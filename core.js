@@ -121,17 +121,19 @@
     M.sourceXml = decode(files[sheets['Исходник']]);
     M.source = scanSource(M.sourceXml, sst);
     M.kitCols = String(M.source.header.U || '').trim() === 'Вид учёта';
-    M.kits = sheets['Состав комплектов'] ? parseKits(decode(files[sheets['Состав комплектов']]), sst) : new Map();
+    M.kitSheet = !!sheets['Состав комплектов'];
+    M.kits = M.kitSheet ? parseKits(decode(files[sheets['Состав комплектов']]), sst) : Object.assign(new Map(), { notKits: new Set() });
     return M;
   }
 
   // «Состав комплектов»: A — ISBN комплекта, D — ISBN книги, F — себ-ть книги, G — кол-во в комплекте
   function parseKits(xml, sst) {
-    const kits = new Map(); let m; ROW_RE.lastIndex = 0;
+    const kits = new Map(); const notKits = new Set(); kits.notKits = notKits; let m; ROW_RE.lastIndex = 0;
     while ((m = ROW_RE.exec(xml))) {
       if (+attr(m[1], 'r') === 1) continue;
       const v = {}; for (const c of parseCells(m[2] || '')) v[c.col] = cellValue(c, sst);
-      const kit = normId(v.A), book = normId(v.D); if (!kit || !book) continue;
+      const kit = normId(v.A), book = normId(v.D); if (!kit) continue;
+      if (!book) { if (/не\s*комплект/i.test(String(v.I || ''))) notKits.add(kit); continue; }
       const qty = toNum(v.G) || 1, cost = toNum(v.F);
       if (!kits.has(kit)) kits.set(kit, []);
       kits.get(kit).push({ book, qty, cost });
@@ -141,8 +143,100 @@
   // состав комплекта для позиции каталога (по основному или доп. ISBN)
   function kitOf(M, it) {
     if (!M.kits || !M.kits.size || !it) return null;
+    if (isNotKit(M, it)) return null;
     for (const k of [it.key, normId(it['ISBN']), ...(it.alt || [])]) if (k && M.kits.has(k)) return M.kits.get(k);
     return null;
+  }
+
+  function isNotKit(M, it) {
+    const nk = M.kits && M.kits.notKits; if (!nk || !nk.size || !it) return false;
+    return [it.key, normId(it['ISBN']), ...(it.alt || [])].some(k => k && nk.has(k));
+  }
+  const isKitFlag = (it) => !!it && /^да$/i.test(String(it['Комплект'] || '').trim());
+  // комплекты, для которых нужен состав: в Каталоге «Комплект» = Да, а в «Составе комплектов» их нет
+  function needsKit(M, it) { return !!M.kitSheet && isKitFlag(it) && !it.foreign && !kitOf(M, it) && !isNotKit(M, it); }
+
+  // ---- Подсказка состава комплекта по названию ----
+  const kNorm = (s) => String(s || '').toLowerCase().replace(/ё/g, 'е').replace(/[«»"!.,:;()\-–]/g, ' ').replace(/\s+/g, ' ').trim();
+  const KIT_PFX = /^(новелла|полное собрание манги|собрание манги|комплект манги|комплект ранобэ|комплект новелл|комплект|набор манги|манга|ранобэ)\s+/;
+  const volOf = (name) => { const m = /(?:т\.|том|кн\.)\s*(\d+)/i.exec(String(name || '')); return m ? +m[1] : null; };
+  const isRan = (name) => /ранобэ|новелл|кн\./i.test(String(name || ''));
+  function suggestKit(M, kitIt) {
+    const name = String(kitIt['Название'] || ''); const notes = [];
+    const books = M.catalog.items.filter(i => !i.foreign && !isKitFlag(i));
+    const m = /(\d+)\s*-\s*(\d+)\s*(?:том|\))/i.exec(name) || /т\.(\d+)-(\d+)/i.exec(name);
+    let rng = m ? [+m[1], +m[2]] : (/том\s*1\s*\+/i.test(name) ? [1, 1] : null);
+    const merch = /мерч/i.test(name);
+    const cm = !merch && (/из\s*(\d+)/i.exec(name) || /\((\d+)\s*книг/i.exec(name));
+    let cnt = cm ? +cm[1] : (rng ? rng[1] - rng[0] + 1 : null);
+    let k = kNorm(name).replace(KIT_PFX, '').replace(KIT_PFX, '');
+    const km = /^(.*?)(?=\s\d|\sкомплект|\sранобэ|\sколлекц|\sвсе тома|\sтом|\sиз\s|$)/.exec(k); k = (km ? km[1] : k).trim();
+    const re = k ? new RegExp('(^|\\s)' + k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(\\s|$)') : null;
+    let cand = re ? books.filter(i => re.test(kNorm(i['Название']))) : [];
+    const fr = String(kitIt['Франшиза'] || '').trim().toLowerCase();
+    if (!cand.length && fr) { cand = books.filter(i => String(i['Франшиза'] || '').trim().toLowerCase() === fr); if (cand.length) notes.push('книги подобраны по франшизе'); }
+    const frs = new Set(cand.map(i => String(i['Франшиза'] || '').trim().toLowerCase()));
+    const ran = /ранобэ|новелл/i.test(name);
+    const zero = /Штейна 0/.test(name); if (/Штейна/.test(name)) cand = cand.filter(i => /Штейна 0/.test(i['Название']) === zero);
+    cand = cand.filter(i => !/бокс/i.test(i['Название']));
+    if (/все тома/i.test(name)) { const vs = [...new Set(cand.map(i => volOf(i['Название'])).filter(Boolean))]; if (vs.length) { rng = [1, Math.max(...vs)]; cnt = vs.length; notes.push(`«все тома» = 1–${rng[1]} по Каталогу`); } }
+    const out = [];
+    if (rng) {
+      for (let v = rng[0]; v <= rng[1]; v++) {
+        let c0 = cand.filter(i => volOf(i['Название']) === v);
+        if (!c0.length) c0 = books.filter(i => frs.has(String(i['Франшиза'] || '').trim().toLowerCase()) && volOf(i['Название']) === v && kNorm(i['Название']).replace(/\s/g, '').includes(k.replace(/\s/g, '')));
+        let c = c0.filter(i => isRan(i['Название']) === ran); if (!c.length) c = c0;
+        c.sort((a, b) => (String(a['ISBN']).startsWith('978') ? 0 : 1) - (String(b['ISBN']).startsWith('978') ? 0 : 1));
+        if (!c.length) { notes.push(`не найден т.${v}`); continue; }
+        out.push({ it: c[0], qty: 1, vol: v });
+      }
+    } else if (cnt) {
+      const c = cand.slice().sort((a, b) => (volOf(a['Название']) || 0) - (volOf(b['Название']) || 0));
+      if (c.length === cnt) c.forEach(i => out.push({ it: i, qty: 1, vol: volOf(i['Название']) }));
+      else notes.push(`тома в названии не указаны, в серии ${c.length} книг — укажите состав`);
+    } else notes.push('по названию состав не определить — укажите книги');
+    if (merch) notes.push('мерч в состав не входит');
+    if (cnt && out.length !== cnt) notes.push(`в названии ${cnt} книг, подобрано ${out.length}`);
+    return { comps: out, notes, expected: cnt };
+  }
+
+  // ---- Запись в «Состав комплектов» ----
+  // ops: {kits:[{kitIsbn, kitName, comps:[{isbn, name, cost, qty}]}], notKits:[{kitIsbn, kitName}]}
+  function applyKits(M, ops) {
+    const path = M.sheets['Состав комплектов']; if (!path) return { added: 0 };
+    let xml = decode(M.files[path]);
+    let maxRow = 1; xml.replace(/<row\b[^>]*?\br="(\d+)"/g, (_, r) => { maxRow = Math.max(maxRow, +r); return _; });
+    const N = 5000; // диапазон формулы доли
+    xml = xml.replace(/\$([AFG])\$2:\$\1\$\d+/g, (s0, c) => `$${c}$2:$${c}$${N}`);
+    const num = (v) => { const k = normId(v); return /^\d{1,15}$/.test(k) ? Number(k) : String(v); };
+    const rows = []; let r = maxRow; let added = 0;
+    for (const k of ops.kits || []) {
+      const tw = k.comps.reduce((u, c) => u + (toNum(c.cost) || 0) * (c.qty || 1), 0);
+      for (const c of k.comps) {
+        r++; added++;
+        const share = tw ? (toNum(c.cost) || 0) * (c.qty || 1) / tw : 1 / k.comps.length;
+        rows.push(`<row r="${r}">` + [
+          cellXml('A' + r, num(k.kitIsbn)), cellXml('B' + r, k.kitName || ''), cellXml('C' + r, c.vol != null ? c.vol : null),
+          cellXml('D' + r, num(c.isbn)), cellXml('E' + r, c.name || ''), cellXml('F' + r, c.cost === '' || c.cost == null ? null : toNum(c.cost)),
+          cellXml('G' + r, c.qty || 1),
+          cellXml('H' + r, share, { f: `IFERROR(F${r}*G${r}/SUMPRODUCT(($A$2:$A$${N}=A${r})*$F$2:$F$${N}*$G$2:$G$${N}),"")` }),
+          cellXml('I' + r, 'OK')].join('') + '</row>');
+      }
+      const key = normId(k.kitIsbn); M.kits.set(key, k.comps.map(c => ({ book: normId(c.isbn), qty: c.qty || 1, cost: toNum(c.cost) })));
+    }
+    for (const k of ops.notKits || []) {
+      r++; added++;
+      rows.push(`<row r="${r}">` + [cellXml('A' + r, num(k.kitIsbn)), cellXml('B' + r, k.kitName || ''), cellXml('I' + r, 'Не комплект')].join('') + '</row>');
+      M.kits.notKits.add(normId(k.kitIsbn));
+    }
+    if (!rows.length) return { added: 0 };
+    const end = xml.lastIndexOf('</sheetData>'); xml = xml.slice(0, end) + rows.join('') + xml.slice(end);
+    xml = xml.replace(/<dimension ref="A1:([A-Z]+)\d+"\/>/, `<dimension ref="A1:$1${r}"/>`);
+    xml = xml.replace(/<autoFilter ref="A1:([A-Z]+)\d+"/, `<autoFilter ref="A1:$1${r}"`);
+    xml = xml.replace(/sqref="I2:I\d+"/, `sqref="I2:I${N}"`);
+    ({ xml, wbXml: M.wbXml } = syncFilter(xml, M.wbXml, 'Состав комплектов', r));
+    M.files[path] = encode(xml); M.healed = (M.healed || 0) + 1; // пересчитать доли при открытии
+    return { added };
   }
 
   const CAT_FIELDS = ['BOOK_ID', 'ISBN', 'Франшиза', 'Рейтинг Франшизы', 'Рейтинг Книги', 'Сопоставимая база', 'Первый том', 'Новинка', 'Название', 'Себ-ть', 'Комплект'];
@@ -616,7 +710,7 @@
     const col = m ? m[2] : fm ? fm[1] : null; if (!col) return { xml, wbXml };
     const ref = `$A$1:$${col}$${r}`;
     if (m) wbXml = wbXml.replace(re, (s0, g1) => g1 + ref);
-    if (fm) xml = xml.replace(/<autoFilter ref="[^"]*"/, `<autoFilter ref="${ref}"`);
+    if (fm) xml = xml.replace(/<autoFilter ref="[^"]*"/, `<autoFilter ref="A1:${col}${r}"`);
     return { xml, wbXml };
   }
 
@@ -690,5 +784,5 @@
     }
     return changed ? ff.zipSync(files, { level: 0 }) : u8;
   }
-  root.Core = { normClient, isbnInText, lineRub, fixXlsxEntities, aggregateByItem, rowLabels, autoCatalogOps, MONTHS, quarterOf, normId, toNum, openMaster, buildIndex, lastPeriods, findHeader, headersOf, readSourceSheet, detectPeriod, matchLines, suggest, applyCatalog, writeSource, finalize, CAT_FIELDS };
+  root.Core = { kitOf, needsKit, suggestKit, applyKits, isKitFlag, normClient, isbnInText, lineRub, fixXlsxEntities, aggregateByItem, rowLabels, autoCatalogOps, MONTHS, quarterOf, normId, toNum, openMaster, buildIndex, lastPeriods, findHeader, headersOf, readSourceSheet, detectPeriod, matchLines, suggest, applyCatalog, writeSource, finalize, CAT_FIELDS };
 })(typeof window !== 'undefined' ? window : globalThis);

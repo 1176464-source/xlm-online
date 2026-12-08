@@ -160,3 +160,13 @@ details.local summary { cursor: pointer; color: var(--muted, #666); font-size: 1
 .top { padding-bottom: 0; }
 .tabs { margin-top: 14px; }
 .tabs button { margin-bottom: -1px; }
+
+/* состав комплекта */
+.kit-tbl { width: 100%; max-width: 860px; border-collapse: collapse; margin-top: 6px; }
+.kit-tbl td { padding: 3px 4px; vertical-align: middle; }
+.kit-tbl td.vol { width: 42px; color: var(--muted); font-size: 12px; text-align: right; }
+.kit-tbl td.q { width: 70px; } .kit-tbl td.q input { width: 60px; }
+.kit-tbl td.x { width: 34px; }
+.kit-tbl td.b input { width: 100%; }
+.kit-tbl .cost { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.kit-notes { margin-top: 6px; }

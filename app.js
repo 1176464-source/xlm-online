@@ -492,7 +492,7 @@
 
   // ---------- Шаг 3: сверка ----------
   function resetMatch() {
-    S.match = null; S.unknown = []; $('#matchInfo').replaceChildren(); $('#step4').classList.add('hidden');
+    S.match = null; S.unknown = []; S.kitsNeed = []; $('#matchInfo').replaceChildren(); $('#step4').classList.add('hidden'); $('#step4k').classList.add('hidden');
     $('#step5').classList.add('disabled'); $('#btnWrite').disabled = true; $('#writeSummary').textContent = '';
     $('#replaceWrap').classList.add('hidden'); $('#writeResult').replaceChildren();
   }
@@ -539,7 +539,7 @@
           h('td', {}, existing ? h('span', { class: 'warn-t' }, `да, ${fmt(existing.count)} строк`) : 'нет'));
       })));
     $('#matchInfo').replaceChildren(tbl);
-    renderUnknown(); updateWriteState();
+    renderUnknown(); computeKits(true); updateWriteState();
     $('#step5').classList.remove('disabled');
   }
 
@@ -646,17 +646,124 @@
   $('#bulkSkip').addEventListener('click', () => { for (const g of S.unknown) if (!g.decision) g.decision = { action: 'skip' }; renderUnknown(); updateWriteState(); });
   $('#bulkForeign').addEventListener('click', () => { for (const g of S.unknown) if (!g.decision) g.decision = { action: 'foreign' }; renderUnknown(); updateWriteState(); });
 
+  // ---------- Шаг 4б: комплекты без состава ----------
+  S.kitDec = new Map(); S.kitsNeed = [];
+  function computeKits(force) {
+    const M = S.M; if (!S.match || !M || !M.kitSheet) { S.kitsNeed = []; $('#step4k').classList.add('hidden'); return; }
+    const acc = new Map();
+    const add = (it, qty, rubV, seller) => {
+      if (!it || !it.key) return;
+      let k = acc.get(it.key); if (!k) { k = { key: it.key, it, qty: 0, rub: 0, sellers: new Set() }; acc.set(it.key, k); }
+      k.qty += qty; k.rub += rubV; if (seller) k.sellers.add(seller);
+    };
+    for (const r of S.match.res) for (const [it, a] of C.aggregateByItem(r.m.found)) if (a.qty > 0 && C.needsKit(M, it)) add(it, a.qty, a.rub, r.p.company);
+    for (const g of S.unknown) {
+      const d = g.decision; if (!d) continue;
+      if (d.action === 'alt' && C.needsKit(M, d.item)) add(d.item, g.qty, g.rub, [...g.sellers].join(', '));
+      if (d.action === 'new' && /^да$/i.test(String(d.fields['Комплект'] || ''))) {
+        const key = C.normId(d.fields['ISBN']);
+        if (key && !M.kits.has(key) && !M.kits.notKits.has(key)) add({ key, alt: [], isNew: true, ...d.fields, 'Себ-ть': C.toNum(d.fields['Себ-ть']) || null }, g.qty, g.rub, [...g.sellers].join(', '));
+      }
+    }
+    const list = Array.from(acc.values()).sort((a, b) => b.qty - a.qty);
+    const sig = list.map(k => k.key).join('|');
+    S.kitsNeed = list;
+    if (!force && sig === S.kitSig) return; S.kitSig = sig;
+    const box = $('#kitList'); box.replaceChildren();
+    if (!list.length) { $('#step4k').classList.add('hidden'); return; }
+    $('#step4k').classList.remove('hidden');
+    for (const k of list) box.append(kitCard(k));
+  }
+  function kitCard(k) {
+    const M = S.M; const idx = C.buildIndex(M.catalog);
+    const card = h('div', { class: 'unk' }); const status = h('span', { class: 'badge' }); const body = h('div', { class: 'unk-body' });
+    const dec = () => S.kitDec.get(k.key) || null;
+    const setDec = (d) => { if (d) S.kitDec.set(k.key, d); else S.kitDec.delete(k.key); paint(); updateWriteState(); };
+    let tab = dec() ? dec().action : 'kit';
+    function paint() {
+      const d = dec();
+      status.className = 'badge ' + (d ? 'done' : 'todo');
+      status.textContent = !d ? 'нужно решение' : d.action === 'kit' ? `состав: ${d.comps.length} кн.` : d.action === 'notkit' ? 'не комплект' : 'пропустить';
+      card.classList.toggle('decided', !!d);
+      for (const b of card.querySelectorAll('.seg button')) b.classList.toggle('on', b.dataset.a === (d ? d.action : tab));
+    }
+    const seg = h('div', { class: 'seg' }, [['kit', 'Указать состав'], ['notkit', 'Это не комплект'], ['skip', 'Пропустить']].map(([a, t]) =>
+      h('button', { type: 'button', 'data-a': a, onclick: () => openTab(a) }, t)));
+    function openTab(a) {
+      tab = a; body.replaceChildren();
+      if (a === 'kit') { if (dec() && dec().action !== 'kit') setDec(null); body.append(kitForm()); }
+      else {
+        setDec({ action: a });
+        body.append(h('p', { class: 'small muted' }, a === 'notkit'
+          ? 'Позиция будет записана во вкладку «Состав комплектов» с отметкой «Не комплект» и больше не будет запрашиваться. В Исходнике её продажи пойдут одной строкой («Вид учёта» = «Оба»).'
+          : 'В этот раз продажи пойдут одной строкой («Вид учёта» = «Оба»), без раскладки на книги. В следующий раз программа спросит снова.'));
+      }
+      paint();
+    }
+    function kitForm() {
+      const d = dec();
+      let rows = d && d.action === 'kit' ? d.comps.map(c => ({ it: c.it, qty: c.qty, vol: c.vol })) : null; let notes = [];
+      if (!rows) { const sg = C.suggestKit(M, k.it); rows = sg.comps.map(c => ({ it: c.it, qty: c.qty, vol: c.vol })); notes = sg.notes; }
+      if (!rows.length) rows.push({ it: null, qty: 1 });
+      const tbody = h('tbody'); const sumBox = h('div', { class: 'small muted' }); const msg = h('div', { class: 'small' });
+      const label = (it) => it ? `${it['ISBN']} — ${it['Название'] || ''}` : '';
+      const find = (v) => { const kk = C.normId(String(v || '').split('—')[0]); const it = kk && idx.byKey.get(kk); return it && !it.foreign ? it : null; };
+      const recalc = () => {
+        const cost = rows.reduce((u, r) => u + (r.it ? (C.toNum(r.it['Себ-ть']) || 0) * (C.toNum(r.qty) || 1) : 0), 0);
+        sumBox.textContent = `Книг: ${rows.filter(r => r.it).length}, себ-ть книг: ${rub(cost)}${k.it['Себ-ть'] ? `, себ-ть комплекта в Каталоге: ${rub(C.toNum(k.it['Себ-ть']))}` : ''}. Рубли продаж комплекта делятся между книгами пропорционально себ-ти.`;
+      };
+      const draw = () => {
+        tbody.replaceChildren(...rows.map((r, i) => {
+          const inp = h('input', { type: 'text', list: 'dlCatalog', placeholder: 'ISBN или название книги', value: label(r.it) });
+          const cost = h('span', { class: 'cost' }, r.it && r.it['Себ-ть'] != null ? rub(C.toNum(r.it['Себ-ть'])) + ' руб' : '');
+          inp.addEventListener('change', () => { r.it = find(inp.value); inp.classList.toggle('bad', !r.it && !!inp.value); cost.textContent = r.it && r.it['Себ-ть'] != null ? rub(C.toNum(r.it['Себ-ть'])) + ' руб' : ''; if (dec()) setDec(null); recalc(); });
+          const q = h('input', { type: 'text', inputmode: 'numeric', value: String(r.qty || 1), title: 'Сколько экземпляров этой книги в одном комплекте' });
+          q.addEventListener('change', () => { r.qty = Math.max(1, Math.round(C.toNum(q.value) || 1)); q.value = r.qty; if (dec()) setDec(null); recalc(); });
+          return h('tr', {}, h('td', { class: 'vol' }, r.vol ? 'т.' + r.vol : String(i + 1)), h('td', { class: 'b' }, inp), h('td', { class: 'q' }, q), h('td', {}, cost),
+            h('td', { class: 'x' }, h('button', { type: 'button', class: 'btn ghost small', title: 'Убрать книгу', onclick: () => { rows.splice(i, 1); if (dec()) setDec(null); draw(); } }, '×')));
+        }));
+        recalc();
+      };
+      const save = () => {
+        const bad = rows.filter(r => !r.it).length; const good = rows.filter(r => r.it);
+        if (!good.length || bad) { msg.className = 'small warn'; msg.textContent = !good.length ? 'Добавьте хотя бы одну книгу из Каталога.' : `Не найдено в Каталоге: ${bad} строк. Выберите книгу из списка или уберите строку.`; setDec(null); return; }
+        msg.className = 'small ok-t'; msg.textContent = `Состав из ${good.length} книг будет записан во вкладку «Состав комплектов».`;
+        setDec({ action: 'kit', comps: good.map(r => ({ it: r.it, qty: r.qty || 1, vol: r.vol || C.toNum(String(r.it['Название']).match(/(?:т\.|том|кн\.)\s*(\d+)/i)?.[1]) || null })) });
+      };
+      draw();
+      return h('div', {},
+        notes.length ? h('div', { class: 'small warn kit-notes' }, 'Подсказка: ' + notes.join('; ') + '.') : (dec() ? null : h('div', { class: 'small muted kit-notes' }, 'Состав подобран по названию — проверьте.')),
+        h('table', { class: 'kit-tbl' }, h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { class: 'small muted' }, 'Книга из Каталога'), h('th', { class: 'small muted' }, 'Кол-во'), h('th', { class: 'small muted' }, 'Себ-ть'), h('th', {}, ''))), tbody),
+        sumBox,
+        h('div', { class: 'row-btns' },
+          h('button', { class: 'btn ghost small', type: 'button', onclick: () => { rows.push({ it: null, qty: 1 }); if (dec()) setDec(null); draw(); } }, '+ Добавить книгу'),
+          h('button', { class: 'btn primary small', type: 'button', onclick: save }, 'Сохранить состав'), msg));
+    }
+    card.append(
+      h('div', { class: 'unk-h' },
+        h('div', {}, h('div', { class: 'unk-name' }, k.it['Название'] || '(без названия)'),
+          h('div', { class: 'small muted' }, `ISBN ${k.it['ISBN'] || '—'}${k.it.isNew ? ' · новая позиция Каталога' : ''} · ${Array.from(k.sellers).filter(Boolean).join(', ')}`)),
+        h('div', { class: 'unk-num' }, h('b', {}, fmt(k.qty) + ' шт'), h('span', { class: 'small muted' }, rub(k.rub) + ' руб')),
+        status),
+      seg, body);
+    openTab(tab); paint();
+    return card;
+  }
+  $('#bulkKitSkip').addEventListener('click', () => { for (const k of S.kitsNeed) if (!S.kitDec.get(k.key)) S.kitDec.set(k.key, { action: 'skip' }); computeKits(true); updateWriteState(); });
+
   // ---------- Шаг 5: запись ----------
   function updateWriteState() {
     if (!S.match) return;
     const pending = S.unknown.filter(g => !g.decision).length;
+    if (!S.inKitUpdate) { S.inKitUpdate = true; try { computeKits(false); } finally { S.inKitUpdate = false; } }
+    const kitPending = (S.kitsNeed || []).filter(k => !S.kitDec.get(k.key)).length;
     const conflicts = S.match.res.filter(r => r.existing);
     const rw = $('#replaceWrap');
     if (conflicts.length) {
       rw.classList.remove('hidden');
       $('#replaceText').textContent = `За ${C.MONTHS[S.match.period.month]} ${S.match.period.year} уже загружены данные: ${conflicts.map(r => `${r.p.company} (${fmt(r.existing.count)} строк)`).join(', ')}. Удалить их и загрузить заново.`;
     } else rw.classList.add('hidden');
-    const blocked = pending > 0 || (conflicts.length && !$('#chkReplace').checked);
+    const blocked = pending > 0 || kitPending > 0 || (conflicts.length && !$('#chkReplace').checked);
     const sum = [];
     for (const r of S.match.res) { let n = 0; for (const a of C.aggregateByItem(r.m.found).values()) if (a.qty > 0) n++; sum.push(`${r.p.company}: ${fmt(n)} позиций`); }
     const cnt = (a) => S.unknown.filter(g => g.decision && g.decision.action === a).length;
@@ -665,6 +772,8 @@
       h('div', {}, 'К загрузке: ' + sum.join(' · ')),
       S.unknown.length ? h('div', {}, `Нет в Каталоге: ${S.unknown.length} — доп. ISBN ${cnt('alt')}, новые ${cnt('new')}, чужие ${cnt('foreign')}, пропустить ${cnt('skip')}` + (pending ? `, без решения ${pending}` : '')) : null,
       pending ? h('div', { class: 'warn' }, `Примите решение по ${pending} позициям на шаге 4.`) : null,
+      (S.kitsNeed || []).length ? h('div', {}, `Комплекты без состава: ${S.kitsNeed.length}` + (kitPending ? `, без решения ${kitPending}` : '')) : null,
+      kitPending ? h('div', { class: 'warn' }, `Примите решение по ${kitPending} комплектам на шаге 4б.`) : null,
       conflicts.length && !$('#chkReplace').checked ? h('div', { class: 'warn' }, 'Подтвердите замену уже загруженных данных.') : null].filter(Boolean));
     $('#btnWrite').disabled = !!blocked;
   }
@@ -691,6 +800,14 @@
       }
       C.applyCatalog(M, { setBook: auto.setBook, addAlt, newItems });
       for (const n of newItems) if (!n.foreign) for (const l of n.g.lines) (extraLines[l.company] = extraLines[l.company] || []).push({ ...l, item: n.item });
+      const kitOps = { kits: [], notKits: [] }; log.kits = []; log.notKits = []; log.kitSkip = [];
+      for (const k of S.kitsNeed || []) {
+        const d = S.kitDec.get(k.key); if (!d) continue;
+        if (d.action === 'kit') { kitOps.kits.push({ kitIsbn: k.it['ISBN'], kitName: k.it['Название'], comps: d.comps.map(c => ({ isbn: c.it['ISBN'], name: c.it['Название'], cost: c.it['Себ-ть'], qty: c.qty, vol: c.vol })) }); log.kits.push({ k, d }); }
+        else if (d.action === 'notkit') { kitOps.notKits.push({ kitIsbn: k.it['ISBN'], kitName: k.it['Название'] }); log.notKits.push(k); }
+        else log.kitSkip.push(k);
+      }
+      if (kitOps.kits.length || kitOps.notKits.length) C.applyKits(M, kitOps);
       setProgress(0.25, 'Записываю строки в Исходник…'); await tick();
       const batches = S.match.res.map(r => ({ company: r.p.company, lines: r.m.found.concat(extraLines[r.p.company] || []) }));
       const res = C.writeSource(M, { year: pr.year, month: pr.month, replace: $('#chkReplace').checked, batches });
@@ -728,6 +845,7 @@
         savedInPlace ? h('div', { class: 'dl-row' }, downloadBtn('Скачать итоговый файл на компьютер')) : null,
         res.removed ? h('div', {}, `Удалено старых строк за период: ${fmt(res.removed)}.`) : null,
         res.nonPos ? h('div', {}, `Не загружено позиций, где возвратов не меньше продаж: ${fmt(res.nonPos)}.`) : null,
+        log.kits.length || log.notKits.length ? h('div', {}, `«Состав комплектов»: добавлено комплектов ${fmt(log.kits.length)}, отмечено «Не комплект» ${fmt(log.notKits.length)}.`) : null,
         res.kitCount ? h('div', {}, `Комплекты: ${fmt(res.kitCount)} шт. разложены на ${fmt(res.kitRows)} строк «По книгам» (в сводной выбирайте «Вид учёта»: «Комплектом» + «Оба» или «По книгам» + «Оба»).`) : null,
         res.kitMissing && res.kitMissing.length ? h('div', { class: 'warn' }, `В «Составе комплектов» есть книги, которых нет в Каталоге (не разложены): ${res.kitMissing.join(', ')}.`) : null,
         h('div', {}, `Каталог: BOOK_ID заполнено ${auto.setBook.length}, доп. ISBN добавлено ${addAlt.length}, новых позиций ${log.newI.length}, чужих ${log.foreign.length}. Пропущено: ${log.skip.length}.`),
