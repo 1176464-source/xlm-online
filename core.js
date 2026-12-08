@@ -120,7 +120,29 @@
     M.catalog = parseCatalog(decode(files[sheets['Каталог']]), sst);
     M.sourceXml = decode(files[sheets['Исходник']]);
     M.source = scanSource(M.sourceXml, sst);
+    M.kitCols = String(M.source.header.U || '').trim() === 'Вид учёта';
+    M.kits = sheets['Состав комплектов'] ? parseKits(decode(files[sheets['Состав комплектов']]), sst) : new Map();
     return M;
+  }
+
+  // «Состав комплектов»: A — ISBN комплекта, D — ISBN книги, F — себ-ть книги, G — кол-во в комплекте
+  function parseKits(xml, sst) {
+    const kits = new Map(); let m; ROW_RE.lastIndex = 0;
+    while ((m = ROW_RE.exec(xml))) {
+      if (+attr(m[1], 'r') === 1) continue;
+      const v = {}; for (const c of parseCells(m[2] || '')) v[c.col] = cellValue(c, sst);
+      const kit = normId(v.A), book = normId(v.D); if (!kit || !book) continue;
+      const qty = toNum(v.G) || 1, cost = toNum(v.F);
+      if (!kits.has(kit)) kits.set(kit, []);
+      kits.get(kit).push({ book, qty, cost });
+    }
+    return kits;
+  }
+  // состав комплекта для позиции каталога (по основному или доп. ISBN)
+  function kitOf(M, it) {
+    if (!M.kits || !M.kits.size || !it) return null;
+    for (const k of [it.key, normId(it['ISBN']), ...(it.alt || [])]) if (k && M.kits.has(k)) return M.kits.get(k);
+    return null;
   }
 
   const CAT_FIELDS = ['BOOK_ID', 'ISBN', 'Франшиза', 'Рейтинг Франшизы', 'Рейтинг Книги', 'Сопоставимая база', 'Первый том', 'Новинка', 'Название', 'Себ-ть', 'Комплект'];
@@ -474,7 +496,7 @@
     return { catalogRows: r };
   }
 
-  function sourceRowXml(r, year, month, company, it, qty, rub, sstIndex) {
+  function sourceRowXml(r, year, month, company, it, qty, rub, sstIndex, extra) {
     const s = (txt) => sstIndex.has(txt) ? sstIndex.get(txt) : null;
     const cells = [];
     cells.push(cellXml('A' + r, year, { s: 23 }));
@@ -495,6 +517,10 @@
     cells.push(cellXml('P' + r, cost * qty, { f: `N${r}*Q${r}`, s: 21 }));
     cells.push(cellXml('Q' + r, qty, { s: 162 }));
     cells.push(cellXml('S' + r, rub, { s: 162 }));
+    if (extra && extra.vid) {
+      cells.push(cellXml('U' + r, extra.vid, { sstIndex: s(extra.vid) }));
+      if (extra.from != null && extra.from !== '') cells.push(cellXml('V' + r, /^\d{1,15}$/.test(extra.from) ? Number(extra.from) : extra.from));
+    }
     return `<row r="${r}">${cells.join('')}</row>`;
   }
 
@@ -538,14 +564,29 @@
       }
     }
     const rows = []; let r = lastRow; let totQ = 0, totR = 0, count = 0, nonPos = 0;
+    let kitCount = 0, kitRows = 0; const kitMissing = new Set(); const idx = buildIndex(M.catalog);
     for (const b of plan.batches) {
       const agg = new Map();
       for (const l of b.lines) { const k = l.item; const a = agg.get(k) || { qty: 0, rub: 0 }; a.qty += l.qty; a.rub += lineRub(l); agg.set(k, a); }
       for (const [it, a] of agg) {
         if (!a.qty && !a.rub) continue;
         if (a.qty <= 0) { nonPos++; continue; } // возвратов больше или столько же, сколько продаж — не загружаем
-        r++; rows.push(sourceRowXml(r, plan.year, plan.month, b.company, it, Math.round(a.qty * 1e6) / 1e6, Math.round(a.rub * 1e4) / 1e4, M.sstIndex));
+        const qty = Math.round(a.qty * 1e6) / 1e6, rubV = Math.round(a.rub * 1e4) / 1e4;
+        const kit = M.kitCols ? kitOf(M, it) : null;
+        r++; rows.push(sourceRowXml(r, plan.year, plan.month, b.company, it, qty, rubV, M.sstIndex, M.kitCols ? { vid: kit ? 'Комплектом' : 'Оба' } : null));
         totQ += a.qty; totR += a.rub; count++;
+        if (kit) {
+          // раскладка на книги: шт = шт комплекта × кол-во в комплекте, руб — пропорционально себестоимости
+          const parts = kit.map(p => ({ p, it: idx.byKey.get(p.book) })).filter(x => { if (!x.it) kitMissing.add(x.p.book); return !!x.it; });
+          const w = parts.map(x => (x.p.cost || toNum(x.it['Себ-ть']) || 0) * x.p.qty); const tw = w.reduce((u, v) => u + v, 0);
+          const from = normId(it['ISBN']);
+          parts.forEach((x, i) => {
+            const share = tw ? w[i] / tw : 1 / parts.length;
+            r++; rows.push(sourceRowXml(r, plan.year, plan.month, b.company, x.it, Math.round(qty * x.p.qty * 1e6) / 1e6, Math.round(rubV * share * 1e4) / 1e4, M.sstIndex, { vid: 'По книгам', from }));
+            kitRows++;
+          });
+          kitCount++;
+        }
       }
     }
     const endIdx = xml.lastIndexOf('</sheetData>');
@@ -554,7 +595,7 @@
     ({ xml, wbXml: M.wbXml } = syncFilter(xml, M.wbXml, 'Исходник', r));
     { const hz = healIds(xml, 'F'); xml = hz.xml; M.healed = (M.healed || 0) + hz.n; }
     M.files[M.sheets['Исходник']] = encode(xml);
-    return { added: count, removed, totQ, totR, nonPos, firstRow: lastRow + 1, lastRow: r };
+    return { added: count, removed, totQ, totR, nonPos, firstRow: lastRow + 1, lastRow: r, kitCount, kitRows, kitMissing: Array.from(kitMissing) };
   }
 
   // Длинные коды (ISBN, штрих-коды) с дробным «хвостом» (9785919960719.998) — округляем до целого,

@@ -728,6 +728,8 @@
         savedInPlace ? h('div', { class: 'dl-row' }, downloadBtn('Скачать итоговый файл на компьютер')) : null,
         res.removed ? h('div', {}, `Удалено старых строк за период: ${fmt(res.removed)}.`) : null,
         res.nonPos ? h('div', {}, `Не загружено позиций, где возвратов не меньше продаж: ${fmt(res.nonPos)}.`) : null,
+        res.kitCount ? h('div', {}, `Комплекты: ${fmt(res.kitCount)} шт. разложены на ${fmt(res.kitRows)} строк «По книгам» (в сводной выбирайте «Вид учёта»: «Комплектом» + «Оба» или «По книгам» + «Оба»).`) : null,
+        res.kitMissing && res.kitMissing.length ? h('div', { class: 'warn' }, `В «Составе комплектов» есть книги, которых нет в Каталоге (не разложены): ${res.kitMissing.join(', ')}.`) : null,
         h('div', {}, `Каталог: BOOK_ID заполнено ${auto.setBook.length}, доп. ISBN добавлено ${addAlt.length}, новых позиций ${log.newI.length}, чужих ${log.foreign.length}. Пропущено: ${log.skip.length}.`),
         ydSaved ? h('div', { class: 'gd-next' }, h('b', {}, `Файл «${YD.file || AUTH.fileName}» обновлён на Яндекс Диске (папка «${YD.folder}»).`),
           h('div', { class: 'small muted' }, `Прежняя версия сохранена в «${YD.folder} → Архив» под именем «${ydBak}». Хранятся последние ${YD_BACKUPS} копий.`)) : null,
@@ -777,7 +779,7 @@
   $('#btnLog').addEventListener('click', () => {
     const L = S.log; if (!L) return; const wb = XLSX.utils.book_new();
     const per = `${C.MONTHS[L.pr.month]} ${L.pr.year}`;
-    const sum = [['Период', per], ['Строк добавлено', L.res.added], ['Строк удалено (замена)', L.res.removed], ['Продажи, шт', L.res.totQ], ['Продажи, руб', L.res.totR]];
+    const sum = [['Период', per], ['Строк добавлено', L.res.added], ['Строк удалено (замена)', L.res.removed], ['Продажи, шт', L.res.totQ], ['Продажи, руб', L.res.totR], ['Комплектов разложено на книги', L.res.kitCount || 0], ['Строк «По книгам»', L.res.kitRows || 0]];
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(sum), 'Итог');
     const rows = [['Компания', 'ISBN (Каталог)', 'Название', 'ISBN в отчёте', 'Продажи, шт', 'Продажи, руб']];
     for (const b of L.batches) for (const l of b.lines) rows.push([b.company, l.item['ISBN'], l.item['Название'], l.id, l.qty, l.rub]);
