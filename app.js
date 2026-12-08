@@ -367,9 +367,107 @@
       const maxN = Math.max(...lp.map(p => p.n)) + 1;
       setPeriod(Math.floor(maxN / 12), maxN % 12);
     }
-    $('#step2').classList.remove('disabled'); $('#step3').classList.remove('disabled');
     resetMatch();
+    checkMaster();
   }
+
+  // ---------- Шаг 1б: проверка основного файла ----------
+  // Несопоставленные ISBN в Исходнике и комплекты без состава нужно решить и сохранить до загрузки отчётов.
+  S.fixSkip = new Set();
+  function setGate(open) { for (const id of ['#step2', '#step3']) $(id).classList.toggle('disabled', !open); $('#gateNote').classList.toggle('hidden', open); }
+  function checkMaster() {
+    const M = S.M; const I = C.masterIssues(M);
+    const unk = I.unknown.filter(a => !S.fixSkip.has('u:' + a.id)).map(a => ({
+      key: a.id, id: a.id, book: a.book, name: a.name, sellers: a.companies, qty: a.qty, rub: a.rub, lines: [], decision: null, rows: a.rows,
+      note: `в Исходнике ${fmt(a.rows.length)} строк${a.periods.size ? ' (' + Array.from(a.periods).slice(0, 3).join(', ') + (a.periods.size > 3 ? '…' : '') + ')' : ''}, ВПР не находит ISBN в Каталоге`,
+    }));
+    const kits = I.kits.concat(I.kitLike).filter(it => !S.fixSkip.has('k:' + it.key)).map(it => ({ key: it.key, it, qty: null, rub: 0, like: !C.isKitFlag(it),
+      note: C.isKitFlag(it) ? 'в Каталоге «Комплект» = Да, состава нет' : `похоже на комплект по названию, а в Каталоге «Комплект» = ${it['Комплект'] || 'пусто'}` }));
+    S.fix = { unk, kits, altOnly: I.altOnly, kitDec: new Map() };
+    const any = unk.length || kits.length || I.altOnly.length;
+    $('#step1c').classList.toggle('hidden', !any); $('#fixBody').classList.remove('hidden'); $('#fixResult').replaceChildren(); $('#fixprogress').classList.add('hidden');
+    if (!any) { setGate(true); return; }
+    setGate(false);
+    const ul = $('#fixUnknown'); ul.replaceChildren();
+    $('#fixUnkH').classList.toggle('hidden', !unk.length);
+    for (const g of unk) ul.append(unknownCard(g, updateFixState));
+    const kl = $('#fixKits'); kl.replaceChildren();
+    $('#fixKitsH').classList.toggle('hidden', !kits.length);
+    for (const k of kits) kl.append(kitCard(k, S.fix.kitDec, updateFixState));
+    $('#fixAlt').replaceChildren(...(I.altOnly.length ? [h('p', { class: 'small' }, `Исправится автоматически: ${fmt(I.altOnly.length)} ISBN записаны в Исходнике как доп. ISBN — строки (${fmt(I.altOnly.reduce((u, a) => u + a.rows.length, 0))}) будут переписаны на основной ISBN позиции, чтобы ВПР их находил.`)] : []));
+    updateFixState();
+  }
+  function updateFixState() {
+    const F = S.fix; if (!F) return;
+    const pu = F.unk.filter(g => !g.decision).length, pk = F.kits.filter(k => !F.kitDec.get(k.key)).length;
+    const work = F.altOnly.length || F.unk.some(g => g.decision && g.decision.action !== 'skip') || F.kits.some(k => { const d = F.kitDec.get(k.key); return d && d.action !== 'skip'; });
+    const btn = $('#btnFixSave'); btn.disabled = pu + pk > 0;
+    btn.textContent = (work || pu + pk) ? (S.yd ? 'Сохранить решения на Яндекс Диск' : 'Сохранить решения в основной файл') : 'Продолжить без изменений';
+    $('#fixSummary').replaceChildren(...[
+      F.unk.length ? h('div', {}, `ISBN без позиции в Каталоге: ${F.unk.length}` + (pu ? `, без решения ${pu}` : '')) : null,
+      F.kits.length ? h('div', {}, `Комплекты без состава: ${F.kits.length}` + (pk ? `, без решения ${pk}` : '')) : null,
+      pu + pk ? h('div', { class: 'warn' }, 'Примите решение по каждой позиции, затем сохраните. Загрузка отчётов откроется после сохранения.') : null,
+    ].filter(Boolean));
+  }
+  $('#bulkFixSkip').addEventListener('click', () => {
+    const F = S.fix; if (!F) return;
+    for (const g of F.unk) if (!g.decision) g.decision = { action: 'skip' };
+    for (const k of F.kits) if (!F.kitDec.get(k.key)) F.kitDec.set(k.key, { action: 'skip' });
+    $('#fixUnknown').replaceChildren(...F.unk.map(g => unknownCard(g, updateFixState)));
+    $('#fixKits').replaceChildren(...F.kits.map(k => kitCard(k, F.kitDec, updateFixState)));
+    updateFixState();
+  });
+  $('#btnFixSave').addEventListener('click', async () => {
+    const F = S.fix; const M = S.M; const btn = $('#btnFixSave'); btn.disabled = true; S.prog = 'fix';
+    try {
+      const addAlt = [], newItems = [], remap = [], setKitFlag = [], kitOps = { kits: [], notKits: [] }, keys = new Set(); const L = { alt: 0, newI: 0, foreign: 0, kits: 0, notKits: 0, skip: 0, rows: 0 };
+      for (const g of F.unk) {
+        const d = g.decision;
+        if (d.action === 'alt') { addAlt.push({ item: d.item, key: g.id }); remap.push({ item: d.item, rows: g.rows }); L.alt++; }
+        else if (d.action === 'new') { newItems.push({ fields: d.fields }); L.newI++; }
+        else if (d.action === 'foreign') { newItems.push({ fields: { 'ISBN': g.id, 'BOOK_ID': g.book || '', 'Название': cleanName(g.name) || '(из Исходника)' }, foreign: true }); L.foreign++; }
+        else { S.fixSkip.add('u:' + g.id); L.skip++; }
+      }
+      for (const a of F.altOnly) remap.push({ item: a.item, rows: a.rows });
+      for (const k of F.kits) {
+        const d = F.kitDec.get(k.key);
+        if (d.action === 'kit') { kitOps.kits.push({ kitIsbn: k.it['ISBN'], kitName: k.it['Название'], comps: d.comps.map(c => ({ isbn: c.it['ISBN'], name: c.it['Название'], cost: c.it['Себ-ть'], qty: c.qty, vol: c.vol })) }); if (k.like) setKitFlag.push(k.it); keys.add(k.key); L.kits++; }
+        else if (d.action === 'notkit') { kitOps.notKits.push({ kitIsbn: k.it['ISBN'], kitName: k.it['Название'] }); L.notKits++; }
+        else { S.fixSkip.add('k:' + k.key); L.skip++; }
+      }
+      const work = addAlt.length || newItems.length || remap.length || kitOps.kits.length || kitOps.notKits.length;
+      if (!work) { $('#step1c').classList.add('hidden'); setGate(true); return; }
+      setProgress(0.05, 'Вношу решения в Каталог…'); await tick();
+      if (addAlt.length || newItems.length || setKitFlag.length) C.applyCatalog(M, { addAlt, newItems, setKitFlag });
+      if (remap.length) { setProgress(0.15, 'Исправляю ISBN в Исходнике…'); await tick(); L.rows = C.remapSource(M, remap); }
+      if (kitOps.kits.length || kitOps.notKits.length) C.applyKits(M, kitOps);
+      let ex = { kitRows: 0, kitLines: 0 };
+      if (keys.size) { setProgress(0.25, 'Раскладываю прошлые продажи новых комплектов на книги…'); await tick(); ex = C.explodeHistory(M, keys); }
+      setProgress(0.45, 'Упаковываю файл (это может занять до минуты)…'); await tick();
+      const files = C.finalize(M); const zipped = await zipAsync(files);
+      const blob = new Blob([zipped], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+      setProgress(0.95, 'Сохраняю…'); await tick();
+      const sv = await saveMaster(blob);
+      S.resultBlob = blob; S.M = C.openMaster(files); S.fileBlob = blob; S.fileEdited = true;
+      setProgress(1, 'Готово');
+      const res = h('div', { class: 'info ok' },
+        h('b', {}, sv.ydSaved ? `Решения сохранены в файл «${YD.file || AUTH.fileName}» на Яндекс Диске.` : sv.savedInPlace ? `Решения сохранены в файл «${S.masterName}».` : 'Решения записаны в файл — он скачан на компьютер. Замените им старый файл.'),
+        L.alt || L.newI || L.foreign ? h('div', {}, `Каталог: доп. ISBN ${L.alt}, новых позиций ${L.newI}, чужих ${L.foreign}.`) : null,
+        L.rows ? h('div', {}, `В Исходнике исправлен ISBN в ${fmt(L.rows)} строках.`) : null,
+        L.kits || L.notKits ? h('div', {}, `«Состав комплектов»: добавлено комплектов ${L.kits}, отмечено «Не комплект» ${L.notKits}.`) : null,
+        ex.kitRows ? h('div', {}, `Прошлые продажи новых комплектов (${fmt(ex.kitLines)} строк) разложены на ${fmt(ex.kitRows)} строк «По книгам».`) : null,
+        L.skip ? h('div', { class: 'small muted' }, `Отложено: ${L.skip}. Программа спросит о них при следующем открытии файла.`) : null,
+        sv.ydSaved ? h('div', { class: 'small muted' }, `Прежняя версия — в «${YD.folder} → Архив» («${sv.ydBak}»).`) : null);
+      afterMasterLoaded();
+      if ($('#step1c').classList.contains('hidden')) {
+        $('#step1c').classList.remove('hidden'); $('#fixBody').classList.add('hidden');
+      }
+      $('#fixResult').replaceChildren(res);
+    } catch (e) {
+      console.error(e); $('#fixResult').replaceChildren(h('div', { class: 'info err' }, 'Ошибка при сохранении: ' + (e.message || e) + (S.yd ? '. Файл на Яндекс Диске не изменён.' : '')));
+      btn.disabled = false;
+    } finally { S.prog = ''; }
+  });
   const kpi = (l, v) => h('div', { class: 'kpi' }, h('div', { class: 'kpi-v' }, v), h('div', { class: 'kpi-l' }, l));
 
   // ---------- Шаг 2: период и продавцы ----------
@@ -556,13 +654,14 @@
     $('#step4').classList.remove('hidden');
     for (const g of S.unknown) list.append(unknownCard(g));
   }
-  function unknownCard(g) {
+  function unknownCard(g, onChange) {
+    onChange = onChange || updateWriteState;
     const sug = C.suggest(g.name, S.M.catalog, 4);
     const best = sug[0] && sug[0].it;
     const card = h('div', { class: 'unk' });
     const status = h('span', { class: 'badge' });
     const body = h('div', { class: 'unk-body' });
-    const setDecision = (d) => { g.decision = d; paint(); updateWriteState(); };
+    const setDecision = (d) => { g.decision = d; paint(); onChange(); };
     function paint() {
       const d = g.decision;
       status.className = 'badge ' + (d ? 'done' : 'todo');
@@ -585,7 +684,7 @@
       const apply = () => {
         const k = C.normId(String(inp.value).split('—')[0]);
         const it = S.M.catalog.items.find(i => i.key === k && !i.foreign);
-        if (!it) { msg.className = 'small warn'; msg.textContent = 'Позиция с таким ISBN не найдена в Каталоге'; g.decision = null; paint(); updateWriteState(); return; }
+        if (!it) { msg.className = 'small warn'; msg.textContent = 'Позиция с таким ISBN не найдена в Каталоге'; g.decision = null; paint(); onChange(); return; }
         msg.className = 'small ok-t'; msg.textContent = `${/^\d{8,14}$/.test(g.id || '') ? 'ISBN' : 'Код'} ${g.id || '(нет)'}${[...new Set(g.lines.map(l => l.sellerArt).filter(a => a && a !== g.id))].map(a => ' и артикул ' + a).join('')} будет записан в «Доп. ISBN» позиции «${it['Название']}», продажи пойдут под ISBN ${it['ISBN']}.`;
         setDecision({ action: 'alt', item: it });
       };
@@ -596,7 +695,7 @@
       const pre = g.decision?.action === 'new' ? g.decision.fields : {
         'BOOK_ID': g.book || '', 'ISBN': g.id || '', 'Франшиза': best ? best['Франшиза'] : '', 'Рейтинг Франшизы': best ? best['Рейтинг Франшизы'] : '',
         'Рейтинг Книги': best ? best['Рейтинг Книги'] : '', 'Сопоставимая база': 'нет', 'Первый том': /\b(т\.?\s*1|том\s*1)\b/i.test(g.name || '') ? 'да' : 'нет',
-        'Новинка': String(S.match.period.year), 'Название': cleanName(g.name), 'Себ-ть': '', 'Комплект': /комплект|1-\d+\s*том/i.test(g.name || '') ? 'Да' : 'нет',
+        'Новинка': String(S.match ? S.match.period.year : period().year), 'Название': cleanName(g.name), 'Себ-ть': '', 'Комплект': /комплект|1-\d+\s*том/i.test(g.name || '') ? 'Да' : 'нет',
       };
       const f = {}; const grid = h('div', { class: 'form-grid' });
       const sel = (name, opts) => { const s = h('select', {}, opts.map(o => h('option', { value: o, selected: String(pre[name]) === o }, o))); if (pre[name] && !opts.includes(String(pre[name]))) s.append(h('option', { value: pre[name], selected: true }, pre[name])); return s; };
@@ -623,7 +722,7 @@
         if (v['Себ-ть'] && isNaN(Number(v['Себ-ть'].replace(',', '.')))) errs.push('себ-ть должна быть числом');
         const dup = S.M.catalog.items.find(i => i.key === C.normId(v['ISBN']));
         if (dup) errs.push('такой ISBN уже есть в Каталоге');
-        if (errs.length) { msg.className = 'small warn'; msg.textContent = 'Проверьте: ' + errs.join(', '); g.decision = null; paint(); updateWriteState(); return; }
+        if (errs.length) { msg.className = 'small warn'; msg.textContent = 'Проверьте: ' + errs.join(', '); g.decision = null; paint(); onChange(); return; }
         msg.className = 'small ok-t'; msg.textContent = v['Себ-ть'] ? 'Позиция будет добавлена в Каталог.' : 'Позиция будет добавлена в Каталог. Себ-ть пустая — «Продажи в себ-ти» будут 0, пока вы её не заполните.';
         setDecision({ action: 'new', fields: v });
       };
@@ -633,7 +732,7 @@
       h('div', { class: 'unk-h' },
         h('div', {},
           h('div', { class: 'unk-name' }, g.name || '(без названия)'),
-          h('div', { class: 'small muted' }, `${/^\d{8,14}$/.test(g.id || '') || !g.id ? 'ISBN ' + (g.id || '—') : 'артикул ' + g.id}${g.book ? ' · BOOK_ID ' + g.book : ''}${g.lines[0] && g.lines[0].sellerArt ? ' · артикул ' + g.lines[0].sellerArt : ''} · ${Array.from(g.sellers).join(', ')}${g.lines.some(l => l.rubMissing) ? ' · в отчёте нет суммы — руб = шт × Себ-ть' : ''}`)),
+          h('div', { class: 'small muted' }, `${/^\d{8,14}$/.test(g.id || '') || !g.id ? 'ISBN ' + (g.id || '—') : 'артикул ' + g.id}${g.book ? ' · BOOK_ID ' + g.book : ''}${g.lines[0] && g.lines[0].sellerArt ? ' · артикул ' + g.lines[0].sellerArt : ''} · ${Array.from(g.sellers).join(', ')}${g.lines.some(l => l.rubMissing) ? ' · в отчёте нет суммы — руб = шт × Себ-ть' : ''}${g.note ? ' · ' + g.note : ''}`)),
         h('div', { class: 'unk-num' }, h('b', {}, fmt(g.qty) + ' шт'), h('span', { class: 'small muted' }, rub(g.rub) + ' руб')),
         status),
       sug.length ? h('div', { class: 'sug' }, h('span', { class: 'small muted' }, 'Похожие в Каталоге:'),
@@ -672,13 +771,13 @@
     const box = $('#kitList'); box.replaceChildren();
     if (!list.length) { $('#step4k').classList.add('hidden'); return; }
     $('#step4k').classList.remove('hidden');
-    for (const k of list) box.append(kitCard(k));
+    for (const k of list) box.append(kitCard(k, S.kitDec, updateWriteState));
   }
-  function kitCard(k) {
+  function kitCard(k, store, onChange) {
     const M = S.M; const idx = C.buildIndex(M.catalog);
     const card = h('div', { class: 'unk' }); const status = h('span', { class: 'badge' }); const body = h('div', { class: 'unk-body' });
-    const dec = () => S.kitDec.get(k.key) || null;
-    const setDec = (d) => { if (d) S.kitDec.set(k.key, d); else S.kitDec.delete(k.key); paint(); updateWriteState(); };
+    const dec = () => store.get(k.key) || null;
+    const setDec = (d) => { if (d) store.set(k.key, d); else store.delete(k.key); paint(); onChange(); };
     let tab = dec() ? dec().action : 'kit';
     function paint() {
       const d = dec();
@@ -742,8 +841,8 @@
     card.append(
       h('div', { class: 'unk-h' },
         h('div', {}, h('div', { class: 'unk-name' }, k.it['Название'] || '(без названия)'),
-          h('div', { class: 'small muted' }, `ISBN ${k.it['ISBN'] || '—'}${k.it.isNew ? ' · новая позиция Каталога' : ''} · ${Array.from(k.sellers).filter(Boolean).join(', ')}`)),
-        h('div', { class: 'unk-num' }, h('b', {}, fmt(k.qty) + ' шт'), h('span', { class: 'small muted' }, rub(k.rub) + ' руб')),
+          h('div', { class: 'small muted' }, `ISBN ${k.it['ISBN'] || '—'}${k.it.isNew ? ' · новая позиция Каталога' : ''}${k.sellers && k.sellers.size ? ' · ' + Array.from(k.sellers).filter(Boolean).join(', ') : ''}${k.note ? ' · ' + k.note : ''}`)),
+        k.qty != null ? h('div', { class: 'unk-num' }, h('b', {}, fmt(k.qty) + ' шт'), h('span', { class: 'small muted' }, rub(k.rub) + ' руб')) : h('div'),
         status),
       seg, body);
     openTab(tab); paint();
@@ -779,7 +878,7 @@
   }
   $('#chkReplace').addEventListener('change', updateWriteState);
 
-  function setProgress(p, t) { $('#progress').classList.remove('hidden'); $('#bar').style.width = Math.round(p * 100) + '%'; $('#progressText').textContent = t; }
+  function setProgress(p, t) { const x = S.prog || ''; $('#' + x + 'progress').classList.remove('hidden'); $('#' + x + 'bar').style.width = Math.round(p * 100) + '%'; $('#' + x + 'progressText').textContent = t; }
 
   $('#btnWrite').addEventListener('click', async () => {
     const btn = $('#btnWrite'); btn.disabled = true;
@@ -805,7 +904,7 @@
         const d = S.kitDec.get(k.key); if (!d) continue;
         if (d.action === 'kit') { kitOps.kits.push({ kitIsbn: k.it['ISBN'], kitName: k.it['Название'], comps: d.comps.map(c => ({ isbn: c.it['ISBN'], name: c.it['Название'], cost: c.it['Себ-ть'], qty: c.qty, vol: c.vol })) }); log.kits.push({ k, d }); }
         else if (d.action === 'notkit') { kitOps.notKits.push({ kitIsbn: k.it['ISBN'], kitName: k.it['Название'] }); log.notKits.push(k); }
-        else log.kitSkip.push(k);
+        else { log.kitSkip.push(k); S.fixSkip.add('k:' + k.key); }
       }
       if (kitOps.kits.length || kitOps.notKits.length) C.applyKits(M, kitOps);
       setProgress(0.25, 'Записываю строки в Исходник…'); await tick();
@@ -816,26 +915,7 @@
       const zipped = await zipAsync(files);
       setProgress(0.95, 'Сохраняю…'); await tick();
       const blob = new Blob([zipped], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-      let savedInPlace = false, ydSaved = false, ydBak = '';
-      if (S.yd) {
-        setProgress(0.96, 'Проверяю, не изменился ли файл на Яндекс Диске…'); await tick();
-        const now = await ydMeta();
-        if (!now) throw new Error('файл пропал из папки на Яндекс Диске');
-        if ((now.md5 && S.yd.meta.md5 && now.md5 !== S.yd.meta.md5) || (now.modified !== S.yd.meta.modified && !(now.md5 && now.md5 === S.yd.meta.md5))) throw new Error('пока вы работали, файл на Яндекс Диске изменил кто-то другой. Нажмите «Загрузить заново» и повторите загрузку отчётов');
-        setProgress(0.97, 'Сохраняю копию прежней версии…'); await tick();
-        ydBak = await ydBackup();
-        setProgress(0.98, `Записываю файл на Яндекс Диск (${fmt(blob.size / 1048576, 1)} МБ)…`); await tick();
-        await ydUpload(blob);
-        S.yd.meta = (await ydMeta()) || S.yd.meta; ydSaved = true; savedInPlace = true;
-      }
-      if (!S.yd && S.handle && $('#chkInPlace') && $('#chkInPlace').checked) {
-        try {
-          let perm = await S.handle.queryPermission({ mode: 'readwrite' });
-          if (perm !== 'granted') perm = await S.handle.requestPermission({ mode: 'readwrite' });
-          if (perm === 'granted') { const w = await S.handle.createWritable(); await w.write(blob); await w.close(); savedInPlace = true; }
-        } catch (er) { console.error(er); }
-      }
-      if (!savedInPlace) download(blob, S.masterName || 'Продажи с полок.xlsx');
+      const { savedInPlace, ydSaved, ydBak } = await saveMaster(blob);
       S.resultBlob = blob;
       S.log = { pr, res, batches, log };
       setProgress(1, 'Готово');
@@ -871,6 +951,30 @@
       btn.disabled = false;
     }
   });
+  // Сохранить основной файл: на Яндекс Диск (с копией прежней версии), в открытый файл или скачать
+  async function saveMaster(blob) {
+    let savedInPlace = false, ydSaved = false, ydBak = '';
+    if (S.yd) {
+      setProgress(0.96, 'Проверяю, не изменился ли файл на Яндекс Диске…'); await tick();
+      const now = await ydMeta();
+      if (!now) throw new Error('файл пропал из папки на Яндекс Диске');
+      if ((now.md5 && S.yd.meta.md5 && now.md5 !== S.yd.meta.md5) || (now.modified !== S.yd.meta.modified && !(now.md5 && now.md5 === S.yd.meta.md5))) throw new Error('пока вы работали, файл на Яндекс Диске изменил кто-то другой. Нажмите «Загрузить заново» и повторите загрузку отчётов');
+      setProgress(0.97, 'Сохраняю копию прежней версии…'); await tick();
+      ydBak = await ydBackup();
+      setProgress(0.98, `Записываю файл на Яндекс Диск (${fmt(blob.size / 1048576, 1)} МБ)…`); await tick();
+      await ydUpload(blob);
+      S.yd.meta = (await ydMeta()) || S.yd.meta; ydSaved = true; savedInPlace = true;
+    }
+    if (!S.yd && S.handle && $('#chkInPlace') && $('#chkInPlace').checked) {
+      try {
+        let perm = await S.handle.queryPermission({ mode: 'readwrite' });
+        if (perm !== 'granted') perm = await S.handle.requestPermission({ mode: 'readwrite' });
+        if (perm === 'granted') { const w = await S.handle.createWritable(); await w.write(blob); await w.close(); savedInPlace = true; }
+      } catch (er) { console.error(er); }
+    }
+    if (!savedInPlace) download(blob, S.masterName || 'Продажи с полок.xlsx');
+    return { savedInPlace, ydSaved, ydBak };
+  }
   function afterMasterLoadedKeepResult() {
     // переносим сами элементы (а не копию), чтобы кнопки в результате продолжали работать
     const kids = Array.from($('#writeResult').childNodes); const logEnabled = !$('#btnLog').disabled;

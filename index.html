@@ -59,9 +59,28 @@
     <div id="masterInfo" class="info hidden"></div>
   </section>
 
+  <!-- Шаг 1б -->
+  <section class="step hidden" id="step1c">
+    <div class="step-h"><span class="num">1б</span><h2>Проверка основного файла</h2></div>
+    <div id="fixBody">
+      <p class="muted">В основном файле есть несопоставленные позиции. Примите решение по каждой и сохраните — после этого откроется загрузка отчётов продавцов.</p>
+      <div class="bulk"><button class="btn ghost small" type="button" id="bulkFixSkip">Все нерешённые — отложить</button></div>
+      <h3 class="sub" id="fixUnkH">ISBN из Исходника, которых нет в Каталоге</h3>
+      <div id="fixUnknown"></div>
+      <div id="fixAlt"></div>
+      <h3 class="sub" id="fixKitsH">Комплекты без состава</h3>
+      <div id="fixKits"></div>
+      <div id="fixSummary" class="muted"></div>
+      <div class="row-btns"><button class="btn primary" id="btnFixSave" type="button" disabled>Сохранить решения в основной файл</button></div>
+      <div class="progress hidden" id="fixprogress"><div class="bar"><i id="fixbar"></i></div><span id="fixprogressText"></span></div>
+    </div>
+    <div id="fixResult"></div>
+  </section>
+
   <!-- Шаг 2 -->
   <section class="step disabled" id="step2">
     <div class="step-h"><span class="num">2</span><h2>Период и отчёты продавцов</h2></div>
+    <p class="warn hidden" id="gateNote">Сначала примите и сохраните решения на шаге 1б «Проверка основного файла».</p>
     <div class="period">
       <label>Месяц <select id="selMonth"></select></label>
       <label>Год <select id="selYear"></select></label>

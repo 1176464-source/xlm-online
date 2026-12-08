@@ -170,3 +170,5 @@ details.local summary { cursor: pointer; color: var(--muted, #666); font-size: 1
 .kit-tbl td.b input { width: 100%; }
 .kit-tbl .cost { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .kit-notes { margin-top: 6px; }
+h3.sub { font-size: 15px; margin: 18px 0 8px; }
+#gateNote { margin: 0 0 10px; }

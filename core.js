@@ -306,6 +306,74 @@
     return { header, lastRow, rows, periods, dataEnd, bookByIsbn };
   }
 
+
+  // ---- Проверка основного файла при открытии ----
+  // unknown: ISBN из Исходника (столбец F), которых нет в Каталоге (ВПР даёт #Н/Д);
+  // altOnly: ISBN, которые есть в Каталоге только как доп. ISBN (ВПР по основному ISBN их тоже не находит);
+  // kits: позиции Каталога с «Комплект» = Да без состава.
+  function masterIssues(M) {
+    const idx = buildIndex(M.catalog); const main = new Set(M.catalog.items.map(i => normId(i['ISBN'])).filter(Boolean));
+    const acc = new Map(); const re = /<row\b[^>]*?\br="(\d+)"[^>]*>([\s\S]*?)<\/row>/g; let m;
+    while ((m = re.exec(M.sourceXml))) {
+      const r = +m[1]; if (r === 1) continue;
+      const v = {}; for (const c of parseCells(m[2])) if (/^[ACDEFMQS]$/.test(c.col)) v[c.col] = cellValue(c, M.sst);
+      const k = normId(v.F); if (!k || main.has(k)) continue;
+      const it = idx.byKey.get(k) || null;
+      let a = acc.get(k); if (!a) { a = { id: k, raw: v.F, item: it, rows: [], qty: 0, rub: 0, name: '', book: normId(v.E), companies: new Set(), periods: new Set() }; acc.set(k, a); }
+      a.rows.push(r); a.qty += toNum(v.Q); a.rub += toNum(v.S); if (v.D) a.companies.add(String(v.D));
+      if (v.A) a.periods.add(`${v.C || ''} ${v.A}`.trim());
+      const nm = v.M != null && !/^#/.test(String(v.M)) && String(v.M) !== '0' ? String(v.M) : ''; if (nm && !a.name) a.name = nm;
+    }
+    const list = Array.from(acc.values()).sort((x, y) => y.rows.length - x.rows.length);
+    const kits = M.catalog.items.filter(i => needsKit(M, i));
+    // похожие на комплект по названию, но «Комплект» ≠ Да и решения ещё не было
+    const kitLike = M.kitSheet ? M.catalog.items.filter(i => !i.foreign && !isKitFlag(i) && !kitOf(M, i) && !isNotKit(M, i) && looksLikeKit(i['Название'])) : [];
+    return { unknown: list.filter(a => !a.item), altOnly: list.filter(a => a.item), kits, kitLike };
+  }
+  const looksLikeKit = (name) => /комплект|набор|бокс|\bbox\b|\d\s*[-–]\s*\d+\s*(т\.|том|тт)/i.test(String(name || ''));
+  // Разложить на книги уже загруженные строки Исходника для комплектов, у которых появился состав
+  function explodeHistory(M, keys) {
+    if (!M.kitCols || !keys || !keys.size) return { kitRows: 0, kitLines: 0 };
+    const idx = buildIndex(M.catalog); let xml = M.sourceXml; let r = M.source.lastRow; const add = []; let kitLines = 0;
+    xml = xml.replace(/<row\b[^>]*?\br="(\d+)"[^>]*>([\s\S]*?)<\/row>/g, (row, rs, inner) => {
+      if (rs === '1') return row;
+      const v = {}; for (const c of parseCells(inner)) if (/^[ACDFQSU]$/.test(c.col)) v[c.col] = cellValue(c, M.sst);
+      const it = idx.byKey.get(normId(v.F)); if (!it || !keys.has(it.key)) return row;
+      const vid = String(v.U || '').trim(); if (vid === 'По книгам' || vid === 'Комплектом') return row;
+      const kit = kitOf(M, it); const mi = MONTHS.indexOf(String(v.C || '')); if (!kit || mi < 0) return row;
+      const qty = toNum(v.Q), rubV = toNum(v.S);
+      const parts = kit.map(p => ({ p, it: idx.byKey.get(p.book) })).filter(x => !!x.it); if (!parts.length) return row;
+      const w = parts.map(x => (x.p.cost || toNum(x.it['Себ-ть']) || 0) * x.p.qty); const tw = w.reduce((u, z) => u + z, 0);
+      const from = normId(it['ISBN']);
+      parts.forEach((x, i) => { const share = tw ? w[i] / tw : 1 / parts.length; r++;
+        add.push(sourceRowXml(r, v.A, mi, String(v.D || ''), x.it, Math.round(qty * x.p.qty * 1e6) / 1e6, Math.round(rubV * share * 1e4) / 1e4, M.sstIndex, { vid: 'По книгам', from })); });
+      kitLines++;
+      return setCellInRow(row, 'U', cellXml('U' + rs, 'Комплектом', { sstIndex: M.sstIndex.has('Комплектом') ? M.sstIndex.get('Комплектом') : null }));
+    });
+    if (add.length) {
+      const endIdx = xml.lastIndexOf('</sheetData>'); xml = xml.slice(0, endIdx) + add.join('') + xml.slice(endIdx);
+      xml = xml.replace(/<dimension ref="A1:([A-Z]+)\d+"\/>/, `<dimension ref="A1:$1${r}"/>`);
+      ({ xml, wbXml: M.wbXml } = syncFilter(xml, M.wbXml, 'Исходник', r));
+    }
+    M.sourceXml = xml; M.files[M.sheets['Исходник']] = encode(xml); M.source = scanSource(xml, M.sst); M.healed = (M.healed || 0) + 1;
+    return { kitRows: add.length, kitLines };
+  }
+  // Переписать ISBN в строках Исходника на основной ISBN позиции (и BOOK_ID), формулы ВПР остаются
+  function remapSource(M, maps) {
+    if (!maps || !maps.length) return 0;
+    const byRow = new Map(); for (const mp of maps) for (const r of mp.rows) byRow.set(r, mp.item);
+    let n = 0;
+    M.sourceXml = M.sourceXml.replace(/<row\b[^>]*?\br="(\d+)"[^>]*>[\s\S]*?<\/row>/g, (row, rs) => {
+      const it = byRow.get(+rs); if (!it) return row;
+      const isbnN = normId(it['ISBN']); const isbnV = /^\d{1,15}$/.test(isbnN) ? Number(isbnN) : String(it['ISBN']);
+      row = setCellInRow(row, 'F', cellXml('F' + rs, isbnV, { s: 19 }));
+      const book = it['BOOK_ID']; if (book != null && book !== '') row = setCellInRow(row, 'E', cellXml('E' + rs, typeof book === 'number' ? book : String(book), { s: 23 }));
+      n++; return row;
+    });
+    M.files[M.sheets['Исходник']] = encode(M.sourceXml); M.source = scanSource(M.sourceXml, M.sst); M.healed = (M.healed || 0) + 1;
+    return n;
+  }
+
   function lastPeriods(source) {
     const best = {};
     for (const p of source.periods.values()) {
@@ -550,6 +618,7 @@
       const v = /^\d+$/.test(op.value) ? Number(op.value) : op.value;
       edit(op.item.r, 'A', cellXml('A' + op.item.r, v, { s: op.item.styles.A || op.item.styles.C || null })); op.item['BOOK_ID'] = v;
     }
+    for (const it of ops.setKitFlag || []) { edit(it.r, 'K', cellXml('K' + it.r, 'Да', { s: it.styles.K || it.styles.J || null })); it['Комплект'] = 'Да'; }
     const altAdd = new Map();
     for (const op of ops.addAlt || []) { if (!altAdd.has(op.item)) altAdd.set(op.item, []); altAdd.get(op.item).push(op.key); }
     for (const [it, keys] of altAdd) {
@@ -784,5 +853,5 @@
     }
     return changed ? ff.zipSync(files, { level: 0 }) : u8;
   }
-  root.Core = { kitOf, needsKit, suggestKit, applyKits, isKitFlag, normClient, isbnInText, lineRub, fixXlsxEntities, aggregateByItem, rowLabels, autoCatalogOps, MONTHS, quarterOf, normId, toNum, openMaster, buildIndex, lastPeriods, findHeader, headersOf, readSourceSheet, detectPeriod, matchLines, suggest, applyCatalog, writeSource, finalize, CAT_FIELDS };
+  root.Core = { explodeHistory, looksLikeKit, masterIssues, remapSource, kitOf, needsKit, suggestKit, applyKits, isKitFlag, normClient, isbnInText, lineRub, fixXlsxEntities, aggregateByItem, rowLabels, autoCatalogOps, MONTHS, quarterOf, normId, toNum, openMaster, buildIndex, lastPeriods, findHeader, headersOf, readSourceSheet, detectPeriod, matchLines, suggest, applyCatalog, writeSource, finalize, CAT_FIELDS };
 })(typeof window !== 'undefined' ? window : globalThis);
