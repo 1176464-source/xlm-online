@@ -128,11 +128,13 @@
 
   // «Состав комплектов»: A — ISBN комплекта, D — ISBN книги, F — себ-ть книги, G — кол-во в комплекте
   function parseKits(xml, sst) {
-    const kits = new Map(); const notKits = new Set(); kits.notKits = notKits; let m; ROW_RE.lastIndex = 0;
+    const kits = new Map(); const notKits = new Set(); kits.notKits = notKits; kits.names = new Map(); kits.check = new Set(); let m; ROW_RE.lastIndex = 0;
     while ((m = ROW_RE.exec(xml))) {
       if (+attr(m[1], 'r') === 1) continue;
       const v = {}; for (const c of parseCells(m[2] || '')) v[c.col] = cellValue(c, sst);
       const kit = normId(v.A), book = normId(v.D); if (!kit) continue;
+      if (v.B && !kits.names.has(kit)) kits.names.set(kit, String(v.B));
+      if (/провер/i.test(String(v.I || ''))) kits.check.add(kit);
       if (!book) { if (/не\s*комплект/i.test(String(v.I || ''))) notKits.add(kit); continue; }
       const qty = toNum(v.G) || 1, cost = toNum(v.F);
       if (!kits.has(kit)) kits.set(kit, []);
@@ -205,6 +207,16 @@
   function applyKits(M, ops) {
     const path = M.sheets['Состав комплектов']; if (!path) return { added: 0 };
     let xml = decode(M.files[path]);
+    // перезапись состава: старые строки комплекта удаляем (пустые номера строк Excel допускает)
+    const repl = new Set((ops.replace || []).map(normId).filter(Boolean)); let dropped = 0;
+    if (repl.size) {
+      xml = xml.replace(/<row\b[^>]*?\br="(\d+)"[^>]*?(?:\/>|>([\s\S]*?)<\/row>)/g, (row, rs, inner) => {
+        if (rs === '1') return row;
+        const a = parseCells(inner || '').find(c => c.col === 'A'); const k = a ? normId(cellValue(a, M.sst)) : '';
+        if (k && repl.has(k)) { dropped++; return ''; } return row;
+      });
+      for (const k of repl) { M.kits.delete(k); M.kits.notKits.delete(k); if (M.kits.check) M.kits.check.delete(k); }
+    }
     let maxRow = 1; xml.replace(/<row\b[^>]*?\br="(\d+)"/g, (_, r) => { maxRow = Math.max(maxRow, +r); return _; });
     const N = 5000; // диапазон формулы доли
     xml = xml.replace(/\$([AFG])\$2:\$\1\$\d+/g, (s0, c) => `$${c}$2:$${c}$${N}`);
@@ -229,7 +241,7 @@
       rows.push(`<row r="${r}">` + [cellXml('A' + r, num(k.kitIsbn)), cellXml('B' + r, k.kitName || ''), cellXml('I' + r, 'Не комплект')].join('') + '</row>');
       M.kits.notKits.add(normId(k.kitIsbn));
     }
-    if (!rows.length) return { added: 0 };
+    if (!rows.length && !dropped) return { added: 0 };
     const end = xml.lastIndexOf('</sheetData>'); xml = xml.slice(0, end) + rows.join('') + xml.slice(end);
     xml = xml.replace(/<dimension ref="A1:([A-Z]+)\d+"\/>/, `<dimension ref="A1:$1${r}"/>`);
     xml = xml.replace(/<autoFilter ref="A1:([A-Z]+)\d+"/, `<autoFilter ref="A1:$1${r}"`);
@@ -328,18 +340,40 @@
     const kits = M.catalog.items.filter(i => needsKit(M, i));
     // похожие на комплект по названию, но «Комплект» ≠ Да и решения ещё не было
     const kitLike = M.kitSheet ? M.catalog.items.filter(i => !i.foreign && !isKitFlag(i) && !kitOf(M, i) && !isNotKit(M, i) && looksLikeKit(i['Название'])) : [];
-    return { unknown: list.filter(a => !a.item), altOnly: list.filter(a => a.item), kits, kitLike };
+    // комплекты со статусом «Проверить» во вкладке «Состав комплектов»
+    const chk = M.kits.check || new Set();
+    const check = Array.from(chk).filter(k => !M.kits.notKits.has(k)).map(k => {
+      const it = idx.byKey.get(k);
+      return { key: it ? it.key : k, kitKey: k, it: it || { key: k, alt: [], 'ISBN': k, 'Название': M.kits.names.get(k) || '', 'Себ-ть': null }, comps: (M.kits.get(k) || []).map(c => ({ it: idx.byKey.get(c.book) || null, isbn: c.book, qty: c.qty, cost: c.cost })) };
+    });
+    const ck = new Set(check.map(c => c.key));
+    return { unknown: list.filter(a => !a.item), altOnly: list.filter(a => a.item), kits: kits.filter(i => !ck.has(i.key)), kitLike: kitLike.filter(i => !ck.has(i.key)), check };
   }
   const looksLikeKit = (name) => /комплект|набор|бокс|\bbox\b|\d\s*[-–]\s*\d+\s*(т\.|том|тт)/i.test(String(name || ''));
   // Разложить на книги уже загруженные строки Исходника для комплектов, у которых появился состав
-  function explodeHistory(M, keys) {
-    if (!M.kitCols || !keys || !keys.size) return { kitRows: 0, kitLines: 0 };
-    const idx = buildIndex(M.catalog); let xml = M.sourceXml; let r = M.source.lastRow; const add = []; let kitLines = 0;
+  // redo — комплекты, у которых изменился состав: старые строки «По книгам» удаляются и строятся заново;
+  // undo — комплекты, которые оказались «не комплектом»: строки «По книгам» удаляются, «Комплектом» → «Оба».
+  function explodeHistory(M, keys, redo, undo) {
+    keys = keys || new Set(); redo = redo || new Set(); undo = undo || new Set();
+    if (!M.kitCols || !(keys.size || undo.size)) return { kitRows: 0, kitLines: 0, removed: 0 };
+    const idx = buildIndex(M.catalog); let xml = M.sourceXml; let removed = 0;
+    let r = M.source.lastRow; const add = []; let kitLines = 0;
+    const drop = new Set([...redo, ...undo]);
+    if (drop.size) {
+      const ids = new Set(); for (const k of drop) { ids.add(k); const it = idx.byKey.get(k); if (it) { ids.add(normId(it['ISBN'])); for (const a of it.alt) ids.add(a); } }
+      const isOld = (v) => String(v.U || '').trim() === 'По книгам' && ids.has(normId(v.V));
+      let first = Infinity; const rq = /<row\b[^>]*?\br="(\d+)"[^>]*>([\s\S]*?)<\/row>/g; let mm;
+      while ((mm = rq.exec(xml))) { if (!/По книгам|t="s"/.test(mm[2])) continue; const v = {}; for (const c of parseCells(mm[2])) if (c.col === 'U' || c.col === 'V') v[c.col] = cellValue(c, M.sst); if (isOld(v)) { first = +mm[1]; break; } }
+      if (first !== Infinity) { const res = removeRows(xml, M.sst, isOld, first, 'A-DUV'); xml = res.xml; removed = res.removed; r = res.lastRow; }
+    }
     xml = xml.replace(/<row\b[^>]*?\br="(\d+)"[^>]*>([\s\S]*?)<\/row>/g, (row, rs, inner) => {
       if (rs === '1') return row;
       const v = {}; for (const c of parseCells(inner)) if (/^[ACDFQSU]$/.test(c.col)) v[c.col] = cellValue(c, M.sst);
-      const it = idx.byKey.get(normId(v.F)); if (!it || !keys.has(it.key)) return row;
-      const vid = String(v.U || '').trim(); if (vid === 'По книгам' || vid === 'Комплектом') return row;
+      const it = idx.byKey.get(normId(v.F)); if (!it) return row;
+      const vid = String(v.U || '').trim();
+      if (undo.has(it.key)) return vid === 'Комплектом' ? setCellInRow(row, 'U', cellXml('U' + rs, 'Оба', { sstIndex: M.sstIndex.has('Оба') ? M.sstIndex.get('Оба') : null })) : row;
+      if (!keys.has(it.key)) return row;
+      if (vid === 'По книгам' || (vid === 'Комплектом' && !redo.has(it.key))) return row;
       const kit = kitOf(M, it); const mi = MONTHS.indexOf(String(v.C || '')); if (!kit || mi < 0) return row;
       const qty = toNum(v.Q), rubV = toNum(v.S);
       const parts = kit.map(p => ({ p, it: idx.byKey.get(p.book) })).filter(x => !!x.it); if (!parts.length) return row;
@@ -350,13 +384,13 @@
       kitLines++;
       return setCellInRow(row, 'U', cellXml('U' + rs, 'Комплектом', { sstIndex: M.sstIndex.has('Комплектом') ? M.sstIndex.get('Комплектом') : null }));
     });
-    if (add.length) {
+    if (add.length || removed) {
       const endIdx = xml.lastIndexOf('</sheetData>'); xml = xml.slice(0, endIdx) + add.join('') + xml.slice(endIdx);
       xml = xml.replace(/<dimension ref="A1:([A-Z]+)\d+"\/>/, `<dimension ref="A1:$1${r}"/>`);
       ({ xml, wbXml: M.wbXml } = syncFilter(xml, M.wbXml, 'Исходник', r));
     }
     M.sourceXml = xml; M.files[M.sheets['Исходник']] = encode(xml); M.source = scanSource(xml, M.sst); M.healed = (M.healed || 0) + 1;
-    return { kitRows: add.length, kitLines };
+    return { kitRows: add.length, kitLines, removed };
   }
   // Переписать ISBN в строках Исходника на основной ISBN позиции (и BOOK_ID), формулы ВПР остаются
   function remapSource(M, maps) {
@@ -688,16 +722,16 @@
   }
 
   // удалить строки периода/компании и перенумеровать хвост
-  function removeRows(xml, sst, matchFn, fromRow) {
+  function removeRows(xml, sst, matchFn, fromRow, cols) {
     const startIdx = xml.search(new RegExp(`<row\\b[^>]*?\\br="${fromRow}"`));
     const endIdx = xml.lastIndexOf('</sheetData>');
     const head = xml.slice(0, startIdx), tail = xml.slice(startIdx, endIdx), rest = xml.slice(endIdx);
     const out = []; let next = fromRow; let removed = 0; let m;
     const re = /<row\b[^>]*?\br="(\d+)"[^>]*?(?:\/>|>([\s\S]*?)<\/row>)/g;
-    const quick = /<c r="([A-D])\d+"([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
+    const quick = new RegExp(`<c r="([${cols || 'A-D'}])\\d+"([^>]*?)(?:\\/>|>([\\s\\S]*?)<\\/c>)`, 'g');
     while ((m = re.exec(tail))) {
       const old = +m[1]; const inner = m[2] || ''; const v = {}; let q; quick.lastIndex = 0;
-      const head600 = inner.slice(0, 600);
+      const head600 = cols ? inner : inner.slice(0, 600);
       while ((q = quick.exec(head600))) v[q[1]] = cellValue({ attrs: q[2], inner: q[3] || '' }, sst);
       if (matchFn(v)) { removed++; continue; }
       let row = m[0];
