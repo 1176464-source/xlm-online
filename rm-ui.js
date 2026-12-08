@@ -11,7 +11,6 @@
 
   function progress(t) { const p = $('#rmProgress'); p.classList.toggle('hidden', !t); p.textContent = t || ''; }
   function months(from) { const o = []; for (let ym = from; ym <= M.LAST_YM; ym = M.addM(ym, 1)) o.push(ym); return o; }
-  function firstOf(bk, st) { const r = bk.rows[st]; for (let i = ST.RM.curIdx; i <= ST.RM.endIdx; i++) { const c = ST.RM.cell(r, D.colName(i)); if (c && c.v != null && c.v !== '' && c.v !== 0) return M.idxYm(i); } return null; }
 
   window.RMUI = {
     status() {
@@ -42,19 +41,18 @@
     const q = ($('#rmFilter').value || '').trim().toLowerCase(); const all = $('#rmShowBlocked').checked;
     const opts = months(RM.cur);
     const rows = [];
-    for (const bk of RM.books) {
+    const sorted = RM.books.map((bk, i) => [bk, i]).sort((a, b) => a[0].ready[0] - b[0].ready[0] || a[1] - b[1]).map(x => x[0]);
+    for (const bk of sorted) {
       if (!all && bk.block.length) continue;
       if (q && !(bk.name.toLowerCase().includes(q) || bk.isbn.includes(q))) continue;
       const sel = el('select', { disabled: bk.block.length ? 'disabled' : null, onchange: e => { const v = +e.target.value; if (v === bk.ready[0]) ST.edits.delete(bk.key); else ST.edits.set(bk.key, v); ST.plan = null; $('#rmWrite').disabled = true; renderCount(); e.target.closest('tr').classList.toggle('chg', ST.edits.has(bk.key)); } },
         (bk.block.length ? [bk.ready[0]] : opts).map(ym => el('option', { value: String(ym), selected: (ST.edits.get(bk.key) || bk.ready[0]) === ym ? 'selected' : null }, D.monthName(ym))));
-      const rel = firstOf(bk, 4), sale = firstOf(bk, 6);
-      rows.push(el('tr', { class: ST.edits.has(bk.key) ? 'chg' : '' }, el('td', {}, bk.name), el('td', { class: 'small muted' }, bk.year), el('td', {}, D.monthName(bk.ready[0])), el('td', {}, sel),
-        el('td', { class: 'small' }, rel ? D.monthName(rel) : '—'), el('td', { class: 'small' }, sale ? D.monthName(sale) : '—'), el('td', { class: 'small muted' }, bk.block.join('; '))));
+      rows.push(el('tr', { class: ST.edits.has(bk.key) ? 'chg' : '', title: bk.block.join('; ') }, el('td', {}, bk.name), el('td', {}, D.monthName(bk.ready[0])), el('td', {}, sel)));
     }
     $('#rmList').replaceChildren(
       el('div', { class: 'muted small' }, `Книг с месяцем готовности: ${RM.books.length}, можно изменить: ${RM.books.filter(b => !b.block.length).length}. Прототип изменён на Диске: ${new Date(ST.meta.modified).toLocaleString('ru-RU')}.`),
-      el('div', { class: 'tblwrap' }, el('table', { class: 'tbl dds' }, el('thead', {}, el('tr', {}, el('th', {}, 'Наименование'), el('th', {}, 'Год'), el('th', {}, 'Готовность сейчас'), el('th', {}, 'Новый месяц готовности'), el('th', {}, 'Выход из печати'), el('th', {}, 'Начало продаж'), el('th', {}, 'Почему нельзя'))),
-        el('tbody', {}, rows.length ? rows : [el('tr', {}, el('td', { colspan: '7', class: 'muted' }, 'Ничего не найдено.'))]))));
+      el('div', { class: 'tblwrap' }, el('table', { class: 'tbl dds' }, el('thead', {}, el('tr', {}, el('th', {}, 'Наименование'), el('th', {}, 'Готовность сейчас'), el('th', {}, 'Новый месяц готовности'))),
+        el('tbody', {}, rows.length ? rows : [el('tr', {}, el('td', { colspan: '3', class: 'muted' }, 'Ничего не найдено.'))]))));
     renderCount();
   }
   function renderCount() { const n = ST.edits.size; $('#rmCount').textContent = n ? `Выбрано книг: ${n}` : ''; $('#rmPreviewBtn').disabled = !n; }
