@@ -468,6 +468,7 @@
     const ref = `A1:${lastColName}${r}`;
     xml = xml.replace(/<dimension ref="[^"]*"\/>/, `<dimension ref="${ref}"/>`);
     ({ xml, wbXml: M.wbXml } = syncFilter(xml, M.wbXml, 'Каталог', r));
+    { const hz = healIds(xml, 'B'); xml = hz.xml; M.healed = (M.healed || 0) + hz.n; }
     cat.maxRow = r; cat.xml = xml;
     M.files[M.sheets['Каталог']] = encode(xml);
     return { catalogRows: r };
@@ -481,7 +482,9 @@
     cells.push(cellXml('C' + r, MONTHS[month], { s: 23, sstIndex: s(MONTHS[month]) }));
     cells.push(cellXml('D' + r, company, { s: 23, sstIndex: s(company) }));
     const book = it['BOOK_ID']; if (book != null && book !== '') cells.push(cellXml('E' + r, typeof book === 'number' ? book : String(book), { s: 23 }));
-    const isbnV = /^\d{1,15}$/.test(String(it['ISBN'])) ? Number(it['ISBN']) : String(it['ISBN']);
+    // ISBN пишем целым числом, как в Каталоге (normId убирает «хвосты» вида 9785919960719.998 после Google Таблиц)
+    const isbnN = normId(it['ISBN']);
+    const isbnV = /^\d{1,15}$/.test(isbnN) ? Number(isbnN) : String(it['ISBN']);
     cells.push(cellXml('F' + r, isbnV, { s: 19 }));
     const lk = [['G', 2, 'I', 'Франшиза'], ['H', 3, 'I', 'Рейтинг Франшизы'], ['I', 4, 'I', 'Рейтинг Книги'], ['J', 5, 'I', 'Сопоставимая база'], ['K', 6, 'I', 'Первый том'], ['L', 7, 'I', 'Новинка'], ['M', 8, 'I', 'Название'], ['N', 9, 'J', 'Себ-ть'], ['O', 10, 'K', 'Комплект']];
     for (const [col, ci, rng, fld] of lk) {
@@ -549,8 +552,19 @@
     xml = xml.slice(0, endIdx) + rows.join('') + xml.slice(endIdx);
     xml = xml.replace(/<dimension ref="A1:([A-Z]+)\d+"\/>/, `<dimension ref="A1:$1${r}"/>`);
     ({ xml, wbXml: M.wbXml } = syncFilter(xml, M.wbXml, 'Исходник', r));
+    { const hz = healIds(xml, 'F'); xml = hz.xml; M.healed = (M.healed || 0) + hz.n; }
     M.files[M.sheets['Исходник']] = encode(xml);
     return { added: count, removed, totQ, totR, nonPos, firstRow: lastRow + 1, lastRow: r };
+  }
+
+  // Длинные коды (ISBN, штрих-коды) с дробным «хвостом» (9785919960719.998) — округляем до целого,
+  // иначе ВПР не находит их в Каталоге, хотя на экране число выглядит так же.
+  function healIds(xml, col) {
+    let n = 0;
+    xml = xml.replace(new RegExp(`(<c r="${col}\\d+"[^>]*><v>)(\\d{10,}\\.\\d+)</v>`, 'g'), (s0, a, v) => {
+      const x = Number(v), r = Math.round(x); if (Math.abs(x - r) >= 0.01) return s0; n++; return a + r + '</v>';
+    });
+    return { xml, n };
   }
 
   // Фильтр листа (<autoFilter>) и скрытое имя _FilterDatabase в workbook.xml должны совпадать,
@@ -566,6 +580,8 @@
   }
 
   function finalize(M) {
+    // если исправляли коды — пусть Excel пересчитает ВПР при открытии
+    if (M.healed) M.wbXml = M.wbXml.replace(/<calcPr\b([^>]*?)\s*\/>/, (s0, a) => `<calcPr${a.replace(/\s*fullCalcOnLoad="[^"]*"/, '')} fullCalcOnLoad="1"/>`);
     M.files['xl/workbook.xml'] = encode(M.wbXml);
     // calcChain пересоберёт Excel сам
     if (M.files['xl/calcChain.xml']) {
