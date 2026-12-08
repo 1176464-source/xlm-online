@@ -50,7 +50,7 @@
   function aggregate(XLSX, wb, months) {
     const want = new Set(months);
     const res = {}; const warn = []; const src = {};
-    for (const ym of months) { res[ym] = { inc: { 'Опт': 0, 'МП': 0, 'Прочие': 0, 'Кредитование': 0 }, exp: {}, incRows: 0, expRows: 0 }; src[ym] = { inc: false, exp: false }; }
+    for (const ym of months) { res[ym] = { inc: { 'Опт': 0, 'МП': 0, 'Прочие': 0, 'Кредитование': 0, 'Партнерские': 0 }, exp: {}, incRows: 0, expRows: 0 }; src[ym] = { inc: false, exp: false }; }
     const rows = n => XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: '' });
     if (!wb.Sheets[INC_SHEET]) throw new Error(`в «Графике оплат» нет вкладки «${INC_SHEET}»`);
     let cur = null;
@@ -59,8 +59,8 @@
       if (!want.has(cur)) return;
       const v = num(r[1]); if (v == null || v === 0) return;
       const name = String(r[0]).trim(), t = norm(r[3]);
-      let c = /кредит/i.test(name) ? 'Кредитование' : t === 'опт' ? 'Опт' : t === 'мп' ? 'МП' : t === 'прочие' ? 'Прочие' : null;
-      if (!c) { warn.push({ ym: cur, sheet: INC_SHEET, row: i + 1, name, amount: v, text: `не указан тип (Опт / МП / Прочие)${t ? ': «' + r[3] + '»' : ''}, строка не учтена` }); return; }
+      let c = /кредит/i.test(name) ? 'Кредитование' : t === 'опт' ? 'Опт' : t === 'мп' ? 'МП' : t === 'прочие' ? 'Прочие' : t.startsWith('партнерск') || t.startsWith('партнёрск') ? 'Партнерские' : null;
+      if (!c) { warn.push({ ym: cur, sheet: INC_SHEET, row: i + 1, name, amount: v, text: `не указан тип (Опт / МП / Прочие / Партнерские заказы)${t ? ': «' + r[3] + '»' : ''}, строка не учтена` }); return; }
       res[cur].inc[c] += v; res[cur].incRows++;
     });
     for (const n of EXP_SHEETS) {
@@ -256,7 +256,7 @@
         { row: 5, val: 0, f: null, src: 'новинки за прошедший и текущий месяц не заполняются' },
         { row: 6, val: r2(A.inc['МП'] + mp9), f: `${col}27+'Расходы'!${col}9`, src: `Поступления ДС, тип «МП» + выплаты по кредитам МП за ${MONTHS[ym % 100 - 1].toLowerCase()} (Расходы!${col}9)` },
         { row: 7, val: 0, f: null, src: 'новинки за прошедший и текущий месяц не заполняются' },
-        { row: 8, val: 0, f: null, src: 'партнерские заказы за прошедший и текущий месяц не заполняются' },
+        { row: 8, val: r2(A.inc['Партнерские']), f: `${col}30`, src: 'Поступления ДС, тип «Партнерские заказы»' },
         { row: 9, val: r2(A.inc['Прочие']), f: `${col}28`, src: 'Поступления ДС, тип «Прочие»' },
         { row: 13, val: r2(A.inc['Кредитование']), f: `${col}29`, src: 'Поступления ДС, строки с «кредит»' },
       ];
@@ -269,6 +269,8 @@
       changes.push({ sheet: 'inc', ref: col + 27, val: r2(A.inc['МП']) || null });
       changes.push({ sheet: 'inc', ref: col + 28, val: r2(A.inc['Прочие']) || null });
       changes.push({ sheet: 'inc', ref: col + 29, val: r2(A.inc['Кредитование']) || null });
+      changes.push({ sheet: 'inc', ref: col + 30, val: r2(A.inc['Партнерские']) || null });
+      if (!label(P.inc, 'B30', sst).trim()) changes.push({ sheet: 'inc', ref: 'B30', val: 'партн' });
       // расходы
       const used = new Set();
       for (const pr of planRows) {
