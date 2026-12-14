@@ -172,3 +172,11 @@ details.local summary { cursor: pointer; color: var(--muted, #666); font-size: 1
 .kit-notes { margin-top: 6px; }
 h3.sub { font-size: 15px; margin: 18px 0 8px; }
 #gateNote { margin: 0 0 10px; }
+
+/* ---- Поставки на МП ---- */
+#tabMp { max-width: none; padding-top: 12px; }
+.mp-sw { display: inline-flex; gap: 4px; border: 1px solid var(--border); border-radius: 10px; padding: 3px; margin-bottom: 10px; background: var(--surface); }
+.mp-sw button { border: 0; background: none; padding: 6px 14px; border-radius: 7px; cursor: pointer; font: inherit; color: inherit; opacity: .75; }
+.mp-sw button.on { background: var(--bg, #f0f2f5); opacity: 1; font-weight: 600; }
+.mp-frame { display: block; width: 100%; min-height: 70vh; border: 1px solid var(--border); border-radius: 10px; background: #fff; }
+.mp-empty { padding: 40px; border: 1px dashed var(--border); border-radius: 10px; text-align: center; }

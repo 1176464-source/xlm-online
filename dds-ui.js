@@ -27,12 +27,15 @@
   const TABS = {
     sales: ['Загрузка продаж с полок', 'Отчёты продавцов → вкладка «Исходник». Всё считается на вашем компьютере. Основной файл загружается с Диска.'],
     dds: ['Внесение данных ДДС', 'Факт прошедшего и текущего месяца и сверка плановых расходов до конца 2027 года по «Графику оплат» → прототип Cash Flow на Яндекс Диске.'],
+    mp: ['Поставки на маркетплейсы', 'Расчёт поставок на Ozon, WB и Яндекс Маркет по остаткам и продажам. Всё считается на вашем компьютере.'],
     rm: ['Редактирование готовности макетов', 'Изменение месяца готовности к печати в Road Map со сдвигом выхода тиража и продаж → прототип Cash Flow на Яндекс Диске.'],
   };
   function showTab(t) {
     document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
     $('#tabSales').classList.toggle('hidden', t !== 'sales'); $('#tabDds').classList.toggle('hidden', t !== 'dds');
     const rm = $('#tabRm'); if (rm) rm.classList.toggle('hidden', t !== 'rm');
+    const mp = $('#tabMp'); if (mp) mp.classList.toggle('hidden', t !== 'mp');
+    if (t === 'mp' && window.MPUI) window.MPUI.show();
     $('#btnSettings').classList.toggle('hidden', t !== 'sales');
     $('#topTitle').textContent = TABS[t][0]; $('#topSub').textContent = TABS[t][1];
     if (t === 'dds') renderStatus();

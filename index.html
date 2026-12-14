@@ -34,6 +34,7 @@
     <button type="button" data-tab="sales" class="on">Загрузка продаж</button>
     <button type="button" data-tab="dds">Внесение данных ДДС</button>
     <button type="button" data-tab="rm">Редактирование готовности макетов</button>
+    <button type="button" data-tab="mp">Поставки на МП</button>
   </nav>
 </header>
 
@@ -187,6 +188,15 @@
 </main>
 
 
+<main class="wrap hidden" id="tabMp">
+  <div class="mp-sw" role="tablist">
+    <button type="button" class="on" data-mp="ozon-wb">Ozon и WB</button>
+    <button type="button" data-mp="ym">Яндекс Маркет</button>
+  </div>
+  <iframe class="mp-frame" id="mpFrameOzonWb" title="Расчёт поставок на Ozon и WB" data-src="mp-ozon-wb.html"></iframe>
+  <div class="mp-empty hidden" id="mpYm"><p>Расчёт поставок на Яндекс Маркет будет добавлен сюда.</p></div>
+</main>
+
 <dialog id="dlgSettings">
   <form method="dialog" class="dlg">
     <h3>Настройки столбцов по продавцам</h3>
@@ -217,5 +227,6 @@
 <script src="dds-ui.js"></script>
 <script src="rm-core.js"></script>
 <script src="rm-ui.js"></script>
+<script src="mp-ui.js"></script>
 </body>
 </html>
